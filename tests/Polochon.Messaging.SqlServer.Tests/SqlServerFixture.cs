@@ -17,18 +17,40 @@ namespace Polochon.Messaging.SqlServer.Tests
         /// <summary>The environment variable holding the SQL Server connection string.</summary>
         public const string ConnectionStringVariable = "POLOCHON_TEST_SQLSERVER";
 
+        /// <summary>
+        /// The environment variable that, set to <c>true</c>, makes a missing SQL Server a failure
+        /// instead of a skip - set in CI, so these tests can never be skipped there unnoticed.
+        /// </summary>
+        public const string RequiredVariable = "POLOCHON_REQUIRE_SQLSERVER_TESTS";
+
         /// <summary>The outbox table, quoted.</summary>
         public const string Table = $"[{OutboxTestDbContext.Schema}].[{ModelBuilderExtensions.DefaultTableName}]";
 
         private readonly string? serverConnectionString = Environment.GetEnvironmentVariable(ConnectionStringVariable);
+        private readonly bool required = string.Equals(Environment.GetEnvironmentVariable(RequiredVariable), "true", StringComparison.OrdinalIgnoreCase);
         private string? connectionString;
 
         /// <summary>The services the tests build their outboxes and units of work from.</summary>
         public ServiceProvider Services { get; private set; } = null!;
 
-        /// <summary>Skips the calling test when no SQL Server is configured.</summary>
+        /// <summary>
+        /// Skips the calling test when no SQL Server is configured - or fails it, when
+        /// <see cref="RequiredVariable"/> says these tests must run.
+        /// </summary>
         public void RequireSqlServer()
-            => Assert.SkipWhen(connectionString is null, $"Set {ConnectionStringVariable} to a SQL Server connection string to run the SQL Server outbox tests.");
+        {
+            if (connectionString is not null)
+            {
+                return;
+            }
+
+            if (required)
+            {
+                Assert.Fail($"{RequiredVariable} is true but {ConnectionStringVariable} is not set: the SQL Server outbox tests must run here.");
+            }
+
+            Assert.Skip($"Set {ConnectionStringVariable} to a SQL Server connection string to run the SQL Server outbox tests.");
+        }
 
         /// <summary>Creates an outbox over the test database.</summary>
         public SqlServerOutbox<OutboxTestDbContext> CreateOutbox(SqlServerOutboxOptions options, RecordingErrorQueue errorQueue, TimeProvider? timeProvider = null)

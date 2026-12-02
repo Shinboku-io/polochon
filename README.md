@@ -19,6 +19,7 @@ Open source .NET kernel for building modular monoliths: a CQRS mediator, isolate
 | `Polochon.Telemetry.AzureMonitor` | Adds Azure Monitor (Application Insights) as an exporter of that OpenTelemetry pipeline. |
 | `Polochon.Serilog` | Swaps Polochon's default console logging for Serilog - at the host level, or independently per module. |
 | `Polochon.Persistence.SqlServer` | Swaps a module's default EF Core provider for SQL Server - module-level only, since (unlike logging) there's no host-level persistence default to swap. |
+| `Polochon.Messaging.SqlServer` | Swaps a module's in-memory outbox for a durable, transactional one in its own SQL Server database: integration events are saved with the module's changes and relayed at least once. |
 | `Polochon.Validation.FluentValidation` | Runs a module's FluentValidation validators as Polochon message validators, reporting the first failure as a `ResultCode`. |
 
 ## Quickstart
@@ -325,7 +326,7 @@ public sealed class Order : Entity<OrderId>
 `AddEvent` (protected - call it from within the aggregate) accepts either kind of event:
 
 - **`IDomainEvent`** models an internal invariant or reaction. It's dispatched *in-process, synchronously, before the transaction commits* - a handler can still influence what gets persisted, and a handler that throws aborts the commit.
-- **`IIntegrationEvent`** is a versioned fact for *other modules*. It's only published *after* the commit succeeds, so a rolled-back transaction never leaks an event.
+- **`IIntegrationEvent`** is a versioned fact for *other modules*. It's only published once the commit succeeds - or, with a transactional outbox, saved in the same transaction - so a rolled-back transaction never leaks an event.
 
 A single event type must not implement both interfaces - `AddEvent` throws if it does. The two model different concerns on purpose: a domain event's shape is free to change with the aggregate's internals, while an integration event is a contract other modules take a dependency on. If a domain event needs a cross-module consequence, raise a second, distinct integration event instead.
 
@@ -500,13 +501,42 @@ public static IModularModuleBuilder<IModularModule> WithSqlServer(
     => builder.WithSqlServer<IModularModule, OrdersDbContext>(connectionString);
 ```
 
-### The outbox is not a durable outbox (yet)
+### Durable outbox (SQL Server)
 
-Integration events are published to `IOutbox`, whose default implementation (`MemoryOutbox`) is **an in-memory relay, not a transactional outbox**: published messages live only in the process's memory and are lost on crash or restart. Real, durable delivery to other modules is planned to live in each *consuming* module's own inbox - a future cross-module bus will drain this relay and hand each message off there. Don't depend on `IOutbox` today where losing a buffered message on restart would be unacceptable.
+Integration events go to the module's `IOutbox`. The default one (`MemoryOutbox`) is **in memory and not transactional**: events are handed over once the commit succeeds and live only in the process's memory, so a crash or restart, or a crash between the commit and the hand-over, loses them.
+
+Where that's not acceptable, swap in the durable, transactional outbox from `Polochon.Messaging.SqlServer`:
+
+```sh
+dotnet add package Polochon.Messaging.SqlServer
+```
+
+```csharp
+// In the module's DbContext, then add a migration:
+protected override void OnModelCreating(ModelBuilder modelBuilder)
+{
+    modelBuilder.HasDefaultSchema("orders");
+    modelBuilder.AddPolochonOutbox();
+}
+
+// At registration:
+services.AddModule<OrdersModule>()
+    .WithSqlServer<OrdersModule, OrdersDbContext>(connectionString)
+    .WithSqlServerOutbox<OrdersModule, OrdersDbContext>();
+```
+
+`UnitOfWork<TContext>` then saves integration events **in the same transaction** as the changes that raised them, and the event bus relays them **at least once**:
+
+- each message read from an outbox is settled: completed once delivered to every module handling it, abandoned otherwise and retried later;
+- after `MaxAttempts` (default 5), it goes to the module's `IErrorQueue`;
+- a reader holds a lease on a message only while it's being delivered (`LeaseDuration`, default 5 minutes), so readers in several processes never relay the same message at once, and a crashed reader's messages are taken over once its lease expires;
+- processed messages are deleted after `Retention` (default 1 day), during reads.
+
+Because delivery is at least once, a receiving module can get the same message twice, e.g. when one of several destinations failed and the message is retried for all of them. Make handlers tolerate duplicates; `OutboxMessage.MessageId` identifies a message across attempts. See the package README for every option.
 
 ## Repository layout
 
-- `src/`: production projects (`Polochon`, `Polochon.Abstractions`, `Polochon.Serilog`, `Polochon.Persistence.SqlServer`, `Polochon.Messaging.AzureQueue`, `Polochon.Validation.FluentValidation`).
+- `src/`: production projects (`Polochon`, `Polochon.Abstractions`, `Polochon.Serilog`, `Polochon.Persistence.SqlServer`, `Polochon.Messaging.AzureQueue`, `Polochon.Messaging.SqlServer`, `Polochon.Validation.FluentValidation`).
 - `tests/`: test projects.
 - `samples/`: package usage samples (placeholder for now).
 - `docs/`: public technical documentation (placeholder for now).

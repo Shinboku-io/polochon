@@ -10,13 +10,17 @@ namespace Polochon.Messaging
     /// <see cref="IOutbox"/>: this is a relay, not a transactional outbox - buffered messages do
     /// not survive a process restart.
     /// </summary>
+    /// <remarks>
+    /// Reading removes a message at once, so settling it does nothing: an abandoned message is
+    /// dropped, not retried (the event bus has already logged why its delivery failed).
+    /// </remarks>
     internal sealed class MemoryOutbox : IOutbox
     {
-        private readonly Channel<IIntegrationEvent> channel = Channel.CreateUnbounded<IIntegrationEvent>();
+        private readonly Channel<OutboxMessage> channel = Channel.CreateUnbounded<OutboxMessage>();
 
-        public async IAsyncEnumerable<IIntegrationEvent> DrainPendingMessagesAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+        public async IAsyncEnumerable<OutboxMessage> ReadPendingMessagesAsync([EnumeratorCancellation] CancellationToken cancellationToken)
         {
-            while (channel.Reader.TryRead(out var message))
+            while (!cancellationToken.IsCancellationRequested && channel.Reader.TryRead(out var message))
             {
                 yield return message;
             }
@@ -26,7 +30,24 @@ namespace Polochon.Messaging
 
         public ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
         {
-            return channel.Writer.WriteAsync(message, cancellationToken);
+            ArgumentNullException.ThrowIfNull(message);
+
+            return channel.Writer.WriteAsync(new OutboxMessage(Guid.CreateVersion7(), message, attempt: 1), cancellationToken);
+        }
+
+        public ValueTask CompleteAsync(OutboxMessage message, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(message);
+
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask AbandonAsync(OutboxMessage message, Exception exception, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(message);
+            ArgumentNullException.ThrowIfNull(exception);
+
+            return ValueTask.CompletedTask;
         }
     }
 }

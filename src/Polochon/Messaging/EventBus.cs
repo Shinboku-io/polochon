@@ -6,13 +6,15 @@ using Polochon.Abstractions.Modules;
 namespace Polochon.Messaging
 {
     /// <summary>
-    /// Cross-module relay: on a fixed clock, drains each module's outbox and delivers every
-    /// message to the inbox of every other module that has a registered handler for it.
+    /// Cross-module relay: on a fixed clock, reads each module's outbox and delivers every
+    /// message to the inbox of every other module that has a registered handler for it, then
+    /// settles it in the outbox - completed once delivered everywhere, abandoned otherwise.
     /// </summary>
     /// <remarks>
-    /// Relies entirely on the in-memory, non-durable <see cref="IOutbox"/>/<see cref="IInbox"/>
-    /// pair - see their remarks. A real cross-module bus with durable delivery is planned to
-    /// replace this.
+    /// Only as durable as the outboxes and inboxes it relays between - see their remarks. With a
+    /// durable outbox (e.g. <c>WithSqlServerOutbox</c>) and durable inboxes (e.g.
+    /// <c>WithAzureQueueInbox</c>), a message is delivered at least once: a failed or interrupted
+    /// delivery is retried, so a receiving module can see the same message more than once.
     /// </remarks>
     public class EventBus : BackgroundService
     {
@@ -82,38 +84,69 @@ namespace Polochon.Messaging
                 {
                     try
                     {
-                        await foreach (var item in module.Outbox.DrainPendingMessagesAsync(cancellationToken))
+                        await foreach (var pending in module.Outbox.ReadPendingMessagesAsync(cancellationToken))
                         {
-                            logger.LogDebug("Found message {MessageType} in module {Type}", item.GetType(), module.GetType());
-
-                            // Only relay to modules that have a registered handler for this
-                            // event, mirroring how commands/queries are routed to the one
-                            // module that owns them (CanHandleCommand/CanHandleQuery) -
-                            // except an integration event is pub/sub, so more than one
-                            // module can match.
-                            foreach (var destinationModule in modules.Where(x => x != module && x.CanHandleIntegrationEvent(item)))
-                            {
-                                try
-                                {
-                                    await destinationModule.Inbox.PublishMessageAsync(item, token);
-                                }
-                                catch (Exception ex)
-                                {
-                                    logger.LogError(ex, "Error sending message to module {Type}", destinationModule.GetType());
-                                }
-                            }
+                            await RelayAsync(module, pending, token);
                         }
                     }
                     catch (Exception ex)
                     {
-                        // Fire and forget message delivery.
-                        logger.LogError(ex, "Error draining outbox for module {Type}", module.GetType());
+                        // Messages left unsettled are the outbox's to retry (a durable one does).
+                        logger.LogError(ex, "Error reading outbox for module {Type}", module.GetType());
                     }
                 }
             }
             finally
             {
                 _ = processingLock.Release();
+            }
+        }
+
+        /// <summary>
+        /// Delivers one outbox message to the inbox of every other module with a handler for it,
+        /// then settles it: completed if every delivery succeeded, abandoned otherwise. With a
+        /// durable outbox, an abandoned message is delivered again later - to every destination,
+        /// including those that already received it - so delivery is at least once.
+        /// </summary>
+        private async Task RelayAsync(IModularModule module, OutboxMessage pending, CancellationToken token)
+        {
+            var item = pending.Message;
+            logger.LogDebug("Found message {MessageType} ({MessageId}) in module {Type}", item.GetType(), pending.MessageId, module.GetType());
+
+            List<Exception>? failures = null;
+
+            // Only relay to modules that have a registered handler for this event, mirroring how
+            // commands/queries are routed to the one module that owns them
+            // (CanHandleCommand/CanHandleQuery) - except an integration event is pub/sub, so more
+            // than one module can match.
+            foreach (var destinationModule in modules.Where(x => x != module && x.CanHandleIntegrationEvent(item)))
+            {
+                try
+                {
+                    await destinationModule.Inbox.PublishMessageAsync(item, token);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogError(ex, "Error sending message {MessageId} to module {Type}", pending.MessageId, destinationModule.GetType());
+                    (failures ??= []).Add(ex);
+                }
+            }
+
+            try
+            {
+                if (failures is null)
+                {
+                    await module.Outbox.CompleteAsync(pending, token);
+                }
+                else
+                {
+                    var reason = failures.Count == 1 ? failures[0] : new AggregateException(failures);
+                    await module.Outbox.AbandonAsync(pending, reason, token);
+                }
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Error settling message {MessageId} in the outbox of module {Type}", pending.MessageId, module.GetType());
             }
         }
 

@@ -49,7 +49,7 @@ namespace Polochon.Abstractions.Modules
 
         /// <summary>
         /// The relay of integration events awaiting delivery to other modules. Only exposes the
-        /// read side: only the cross-module event bus is expected to drain messages from here.
+        /// read side: only the cross-module event bus is expected to read and settle messages here.
         /// </summary>
         IOutboxReader Outbox { get; }
 

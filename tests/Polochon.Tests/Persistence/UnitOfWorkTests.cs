@@ -288,5 +288,82 @@ namespace Polochon.Tests.Persistence
 
             await Assert.ThrowsAsync<ObjectDisposedException>(() => context.Aggregates.ToListAsync());
         }
+
+        /// <summary>
+        /// With a transactional outbox, integration events are added to the unit of work's own
+        /// context before SaveChanges - so they are saved with the changes - and the outbox is told
+        /// once they are committed. They are never published after the commit as well.
+        /// </summary>
+        [Fact]
+        public async Task CommitAsync_WithTransactionalOutbox_AddsEventsToTheContext_ThenNotifiesTheCommit()
+        {
+            var services = new ServiceCollection();
+            services.AddDispatcher(Type.EmptyTypes);
+            var publisher = services.BuildServiceProvider().GetRequiredService<INotificationPublisher>();
+            var outbox = new RecordingTransactionalOutbox();
+
+            var context = CreateContext(nameof(CommitAsync_WithTransactionalOutbox_AddsEventsToTheContext_ThenNotifiesTheCommit));
+            await using var unitOfWork = new UnitOfWork<UnitOfWorkTestDbContext>(
+                new FixedDbContextFactory<UnitOfWorkTestDbContext>(context), outbox, publisher);
+
+            var aggregate = new TestAggregate();
+            aggregate.Raise(new TestIntegrationEvent("first"));
+            aggregate.Raise(new TestIntegrationEvent("second"));
+            unitOfWork.Context.Aggregates.Add(aggregate);
+
+            await unitOfWork.CommitAsync();
+
+            Assert.Equal(["add:first", "add:second", "committed"], outbox.Calls);
+            Assert.Same(context, Assert.Single(outbox.Contexts));
+            Assert.Empty(aggregate.IntegrationEvents);
+        }
+
+        /// <summary>A commit raising no integration event does not touch the transactional outbox.</summary>
+        [Fact]
+        public async Task CommitAsync_WithTransactionalOutbox_AndNoIntegrationEvent_LeavesTheOutboxAlone()
+        {
+            var services = new ServiceCollection();
+            services.AddDispatcher(Type.EmptyTypes);
+            var publisher = services.BuildServiceProvider().GetRequiredService<INotificationPublisher>();
+            var outbox = new RecordingTransactionalOutbox();
+
+            var context = CreateContext(nameof(CommitAsync_WithTransactionalOutbox_AndNoIntegrationEvent_LeavesTheOutboxAlone));
+            await using var unitOfWork = new UnitOfWork<UnitOfWorkTestDbContext>(
+                new FixedDbContextFactory<UnitOfWorkTestDbContext>(context), outbox, publisher);
+
+            unitOfWork.Context.Aggregates.Add(new TestAggregate());
+            await unitOfWork.CommitAsync();
+
+            Assert.Empty(outbox.Calls);
+        }
+
+        /// <summary>
+        /// When SaveChanges fails, the transactional outbox is never told the events are committed:
+        /// they were only added to a context that was not saved.
+        /// </summary>
+        [Fact]
+        public async Task CommitAsync_WithTransactionalOutbox_WhenSaveChangesFails_DoesNotNotifyTheCommit()
+        {
+            var services = new ServiceCollection();
+            services.AddDispatcher(Type.EmptyTypes);
+            var publisher = services.BuildServiceProvider().GetRequiredService<INotificationPublisher>();
+            var outbox = new RecordingTransactionalOutbox();
+
+            var options = new DbContextOptionsBuilder<UnitOfWorkTestDbContext>()
+                .UseInMemoryDatabase(nameof(CommitAsync_WithTransactionalOutbox_WhenSaveChangesFails_DoesNotNotifyTheCommit))
+                .AddInterceptors(new FailingSaveChangesInterceptor())
+                .Options;
+            var context = new UnitOfWorkTestDbContext(options);
+            await using var unitOfWork = new UnitOfWork<UnitOfWorkTestDbContext>(
+                new FixedDbContextFactory<UnitOfWorkTestDbContext>(context), outbox, publisher);
+
+            var aggregate = new TestAggregate();
+            aggregate.Raise(new TestIntegrationEvent("lost-with-the-transaction"));
+            unitOfWork.Context.Aggregates.Add(aggregate);
+
+            _ = await Assert.ThrowsAsync<InvalidOperationException>(() => unitOfWork.CommitAsync());
+
+            Assert.Equal(["add:lost-with-the-transaction"], outbox.Calls);
+        }
     }
 }

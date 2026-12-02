@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Polochon.Abstractions.CQRS;
 using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
+using Polochon.Persistence;
 using Polochon.Tests.Domain;
 
 namespace Polochon.Tests.Persistence
@@ -82,7 +83,7 @@ namespace Polochon.Tests.Persistence
 
     /// <summary>
     /// An <see cref="IOutbox"/> fake that just records what was published - <c>UnitOfWork</c>
-    /// never drains its own outbox, so <see cref="DrainPendingMessagesAsync"/> is unused here.
+    /// never reads its own outbox, so the reader side is unused here.
     /// </summary>
     public sealed class RecordingOutbox : IOutbox
     {
@@ -97,8 +98,57 @@ namespace Polochon.Tests.Persistence
         }
 
         /// <inheritdoc/>
-        public IAsyncEnumerable<IIntegrationEvent> DrainPendingMessagesAsync(CancellationToken cancellationToken)
+        public IAsyncEnumerable<OutboxMessage> ReadPendingMessagesAsync(CancellationToken cancellationToken)
             => throw new NotSupportedException("Not used by UnitOfWork.");
+
+        /// <inheritdoc/>
+        public ValueTask CompleteAsync(OutboxMessage message, CancellationToken cancellationToken)
+            => throw new NotSupportedException("Not used by UnitOfWork.");
+
+        /// <inheritdoc/>
+        public ValueTask AbandonAsync(OutboxMessage message, Exception exception, CancellationToken cancellationToken)
+            => throw new NotSupportedException("Not used by UnitOfWork.");
+    }
+
+    /// <summary>
+    /// An <see cref="ITransactionalOutboxWriter"/> fake recording, in order, what the unit of work
+    /// asked of it - and whether each message was added before or after the context was saved.
+    /// </summary>
+    public sealed class RecordingTransactionalOutbox : ITransactionalOutboxWriter
+    {
+        /// <summary>Every call made, in order: "add:&lt;payload&gt;", "committed" or "publish:&lt;payload&gt;".</summary>
+        public List<string> Calls { get; } = [];
+
+        /// <summary>The context each <see cref="AddToContext"/> call received.</summary>
+        public List<DbContext> Contexts { get; } = [];
+
+        /// <inheritdoc/>
+        public void AddToContext(DbContext context, IReadOnlyCollection<IIntegrationEvent> messages)
+        {
+            Contexts.Add(context);
+            Calls.AddRange(messages.Select(m => $"add:{((TestIntegrationEvent)m).Payload}"));
+        }
+
+        /// <inheritdoc/>
+        public void NotifyCommitted() => Calls.Add("committed");
+
+        /// <inheritdoc/>
+        public ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
+        {
+            Calls.Add($"publish:{((TestIntegrationEvent)message).Payload}");
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    /// <summary>Makes every <c>SaveChanges</c> fail, to test what happens when a commit fails.</summary>
+    public sealed class FailingSaveChangesInterceptor : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor
+    {
+        /// <inheritdoc/>
+        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>> SavingChangesAsync(
+            Microsoft.EntityFrameworkCore.Diagnostics.DbContextEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+            => throw new InvalidOperationException("SaveChanges failed (test).");
     }
 
     /// <summary>

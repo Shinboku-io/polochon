@@ -7,7 +7,7 @@ namespace Polochon.Messaging
 {
     /// <summary>
     /// In-memory, non-durable implementation of <see cref="IInbox"/>. See the remarks on
-    /// <see cref="IOutbox"/>: like the outbox relay it fronts, this is not a durable inbox -
+    /// <see cref="IOutbox"/>: like the in-memory outbox it receives from, this is not a durable inbox -
     /// buffered messages do not survive a process restart.
     /// </summary>
     internal sealed class MemoryInbox : IInbox

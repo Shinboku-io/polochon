@@ -1,0 +1,108 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Polochon.Abstractions.CQRS;
+using Polochon.Abstractions.Domain;
+using Polochon.Abstractions.Messaging;
+using Polochon.Modules;
+using Polochon.Persistence;
+
+namespace Polochon.Messaging.SqlServer.Tests
+{
+    /// <summary>An integration event carrying a payload to assert on.</summary>
+    public sealed record OutboxTestEvent(string Payload) : IIntegrationEvent
+    {
+        /// <inheritdoc/>
+        public Guid Id { get; init; } = Guid.NewGuid();
+
+        /// <inheritdoc/>
+        public DateTimeOffset OccurredAt { get; init; } = DateTimeOffset.UtcNow;
+    }
+
+    /// <summary>An aggregate exposing <c>AddEvent</c>, so tests can raise integration events.</summary>
+    public sealed class OutboxTestAggregate : Entity<Guid>
+    {
+        /// <summary>Creates an aggregate with a random identifier.</summary>
+        public OutboxTestAggregate()
+            : base(Guid.NewGuid())
+        {
+        }
+
+        /// <summary>Creates an aggregate with the given identifier.</summary>
+        public OutboxTestAggregate(Guid identifier)
+            : base(identifier)
+        {
+        }
+
+        /// <summary>Raises <paramref name="notification"/>.</summary>
+        public void Raise(INotification notification) => AddEvent(notification);
+    }
+
+    /// <summary>A module context mapping an aggregate and the outbox table.</summary>
+    public sealed class OutboxTestDbContext : DbContext
+    {
+        /// <summary>The schema both tables live in.</summary>
+        public const string Schema = "outbox_tests";
+
+        /// <summary>Creates the context with the given options.</summary>
+        public OutboxTestDbContext(DbContextOptions<OutboxTestDbContext> options)
+            : base(options)
+        {
+        }
+
+        /// <summary>The aggregates.</summary>
+        public DbSet<OutboxTestAggregate> Aggregates => Set<OutboxTestAggregate>();
+
+        /// <summary>The outbox rows.</summary>
+        public DbSet<OutboxRecord> Outbox => Set<OutboxRecord>();
+
+        /// <inheritdoc/>
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            _ = modelBuilder.HasDefaultSchema(Schema);
+            _ = modelBuilder.Entity<OutboxTestAggregate>(builder =>
+            {
+                _ = builder.HasKey(x => x.Identifier);
+                _ = builder.IgnoreRaisedEvents();
+            });
+            _ = modelBuilder.AddPolochonOutbox();
+        }
+    }
+
+    /// <summary>A context that does not map the outbox table.</summary>
+    public sealed class UnmappedDbContext : DbContext
+    {
+        /// <summary>Creates the context with the given options.</summary>
+        public UnmappedDbContext(DbContextOptions<UnmappedDbContext> options)
+            : base(options)
+        {
+        }
+    }
+
+    /// <summary>An error queue recording what it receives.</summary>
+    public sealed class RecordingErrorQueue : IErrorQueue
+    {
+        /// <summary>Every message received, in order.</summary>
+        public List<(IIntegrationEvent Message, Exception Exception)> Failures { get; } = [];
+
+        /// <inheritdoc/>
+        public ValueTask PublishFailedMessageAsync(IIntegrationEvent message, Exception exception, CancellationToken cancellationToken)
+        {
+            Failures.Add((message, exception));
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    /// <summary>A module whose default persistence is in-memory, for registration tests.</summary>
+    public sealed class OutboxTestModule : ModuleBase
+    {
+        /// <summary>Creates the module.</summary>
+        public OutboxTestModule()
+            : base("outbox-test", [typeof(OutboxTestModule).Assembly])
+        {
+        }
+
+        /// <inheritdoc/>
+        protected override void ConfigureAdditionalServices(IServiceCollection services)
+            => services.AddDbContextFactory<OutboxTestDbContext>(options => options.UseInMemoryDatabase("outbox-test-module"), ServiceLifetime.Scoped);
+    }
+}

@@ -6,6 +6,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - Unreleased
+
+Minor release with breaking changes (pre-1.0): the outbox reader contract now settles every
+message it reads, so a durable outbox can retry them. Released by tagging `v0.7.0`.
+
+### Added
+
+- `Polochon.Messaging.SqlServer`: a durable, transactional outbox stored in the module's own SQL
+  Server database. `modelBuilder.AddPolochonOutbox()` maps its table (with filtered indexes over
+  pending and processed rows) into the module's `DbContext`, and
+  `WithSqlServerOutbox<TModule, TContext>(SqlServerOutboxOptions?)` makes it the module's outbox.
+  `UnitOfWork<TContext>` then saves integration events in the same transaction as the changes that
+  raised them, and the event bus relays them at least once:
+  - readers lease pending rows (`UPDLOCK, READPAST`), so several processes never relay the same
+    row at once. A lease is only held during delivery and expires after `LeaseDuration`
+    (default 5 minutes) if its process crashes;
+  - a failed delivery is retried, and after `MaxAttempts` (default 5) the message goes to the
+    module's `IErrorQueue`. A row leased more than `MaxAttempts` times without ever completing is
+    rejected as poison;
+  - processed rows older than `Retention` (default 1 day) are deleted during reads, at most every
+    `CleanupInterval` (default 5 minutes), in batches of `CleanupBatchSize` (default 500). Pending
+    rows are never deleted;
+  - the table is only read when this process committed a message since the last read, or every
+    `IdlePollInterval` (default 10 seconds);
+  - before saving, each event is checked to be read back unchanged (`VerifyRoundTrip`, on by
+    default): its type name must resolve back to its type, and its JSON must be the same after
+    being read back and serialized again. Otherwise the commit throws, naming the JSON paths that
+    change (never their values), and nothing is saved - instead of the event being dead-lettered,
+    or delivered with missing values, after its transaction committed.
+- `ITransactionalOutboxWriter` (in `Polochon.Persistence`): an `IOutboxWriter` that adds
+  integration events to the unit of work's `DbContext` before `SaveChanges`. `UnitOfWork<TContext>`
+  uses it when the module's outbox implements it, instead of publishing after the commit.
+- `OutboxMessage`: an integration event read from an outbox, with a `MessageId` that stays the same
+  across delivery attempts (for detecting duplicates) and its `Attempt` number.
+
+### Changed
+
+- **Breaking:** `IOutboxReader.DrainPendingMessagesAsync()` is replaced by
+  `ReadPendingMessagesAsync()`, which returns `OutboxMessage`s instead of `IIntegrationEvent`s and
+  no longer removes them on read. Each message must then be settled with `CompleteAsync()` once
+  delivered, or `AbandonAsync(message, exception)` if delivery failed. Custom `IOutbox`
+  implementations must implement the two new methods.
+- `EventBus` now settles every message it relays: completed once delivered to every module handling
+  it, abandoned with the delivery failure otherwise. With a durable outbox, an abandoned message is
+  delivered again later to every destination, including those that already received it.
+  `MemoryOutbox` keeps its behavior: an abandoned message is dropped, not retried.
+
 ## [0.6.0] - 2026-10-16
 
 Minor release: new features only, no breaking change.

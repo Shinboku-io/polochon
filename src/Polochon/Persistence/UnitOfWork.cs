@@ -21,8 +21,10 @@ namespace Polochon.Persistence
     {
         private readonly IDbContextFactory<TContext> contextFactory;
         private readonly IOutboxWriter outbox;
+        private readonly ITransactionalOutboxWriter? transactionalOutbox;
         private readonly INotificationPublisher notificationPublisher;
         private readonly List<IIntegrationEvent> pendingIntegrationEvents = [];
+        private bool addedToTransactionalOutbox;
         private bool disposed;
 
         /// <summary>
@@ -30,7 +32,12 @@ namespace Polochon.Persistence
         /// via <paramref name="contextFactory"/>.
         /// </summary>
         /// <param name="contextFactory">Creates the owned context - once now, and again by <see cref="RollbackAsync"/>.</param>
-        /// <param name="outbox">Where committed integration events are published.</param>
+        /// <param name="outbox">
+        /// Where integration events are published. When it is an
+        /// <see cref="ITransactionalOutboxWriter"/>, they are added to <see cref="Context"/> and
+        /// saved in the same transaction as the changes; otherwise they are published once those
+        /// changes are saved.
+        /// </param>
         /// <param name="notificationPublisher">Where domain events are dispatched.</param>
         public UnitOfWork(
             IDbContextFactory<TContext> contextFactory,
@@ -42,6 +49,7 @@ namespace Polochon.Persistence
             this.contextFactory = contextFactory;
             Context = contextFactory.CreateDbContext();
             this.outbox = outbox;
+            transactionalOutbox = outbox as ITransactionalOutboxWriter;
             this.notificationPublisher = notificationPublisher;
         }
 
@@ -84,6 +92,9 @@ namespace Polochon.Persistence
         /// </remarks>
         public async Task RollbackAsync(CancellationToken cancellationToken = default)
         {
+            // Outbox rows added to the discarded context are discarded with it.
+            addedToTransactionalOutbox = false;
+
             var previousContext = Context;
 
             Context = await contextFactory.CreateDbContextAsync(cancellationToken);
@@ -93,8 +104,10 @@ namespace Polochon.Persistence
 
         /// <summary>
         /// Runs before <see cref="DbContext.SaveChangesAsync(CancellationToken)"/>: processes
-        /// pending deletes, dispatches domain events, and collects integration events for
-        /// publishing after the commit succeeds. Override to add steps to this phase.
+        /// pending deletes, dispatches domain events, and collects integration events - adding
+        /// them to <see cref="Context"/> when the outbox is an <see cref="ITransactionalOutboxWriter"/>,
+        /// otherwise keeping them for publishing after the commit succeeds. Override to add steps
+        /// to this phase.
         /// </summary>
         protected virtual async Task PreSaveChangesAsync(CancellationToken cancellationToken = default)
         {
@@ -109,15 +122,31 @@ namespace Polochon.Persistence
             // Collected last so integration events raised by cascading domain event handlers
             // above are captured too. Not published yet - only once the transaction commits.
             CollectIntegrationEvents();
+
+            // A transactional outbox saves them with the changes instead: SaveChanges then
+            // commits both or neither, with no window where one is saved without the other.
+            if (transactionalOutbox is not null && pendingIntegrationEvents.Count > 0)
+            {
+                transactionalOutbox.AddToContext(Context, pendingIntegrationEvents);
+                pendingIntegrationEvents.Clear();
+                addedToTransactionalOutbox = true;
+            }
         }
 
         /// <summary>
         /// Runs after <see cref="DbContext.SaveChangesAsync(CancellationToken)"/> has succeeded:
-        /// publishes the integration events collected during <see cref="PreSaveChangesAsync"/>.
+        /// publishes the integration events collected during <see cref="PreSaveChangesAsync"/>,
+        /// or, when they were saved in a transactional outbox, signals it that they are committed.
         /// Override to add steps to this phase.
         /// </summary>
         protected virtual async Task PostSaveChangesAsync(CancellationToken cancellationToken = default)
         {
+            if (addedToTransactionalOutbox)
+            {
+                addedToTransactionalOutbox = false;
+                transactionalOutbox!.NotifyCommitted();
+            }
+
             // Only reached once SaveChanges has succeeded: integration events must never be
             // handed to the outbox for a transaction that failed to commit.
             await PublishIntegrationEventsAsync(cancellationToken);

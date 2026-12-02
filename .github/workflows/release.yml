@@ -13,6 +13,29 @@ jobs:
     name: Build, pack and publish to NuGet
     runs-on: ubuntu-latest
 
+    # Real SQL Server for the Polochon.Messaging.SqlServer tests: they skip without one, and the
+    # REQUIRE flag turns that skip into a failure here, so they can never be skipped unnoticed.
+    # Throwaway CI database: the password protects nothing.
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2025-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: Polochon_ci_2026!
+          MSSQL_PID: Developer
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P 'Polochon_ci_2026!' -Q 'SELECT 1' -b"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 20
+          --health-start-period 20s
+
+    env:
+      POLOCHON_TEST_SQLSERVER: Server=localhost,1433;User Id=sa;Password=Polochon_ci_2026!;Encrypt=False;TrustServerCertificate=True
+      POLOCHON_REQUIRE_SQLSERVER_TESTS: "true"
+
     steps:
       - name: Checkout
         uses: actions/checkout@v7

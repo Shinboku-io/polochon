@@ -127,7 +127,7 @@ namespace Polochon.Messaging
                 }
                 catch (Exception ex)
                 {
-                    logger.LogError(ex, "Error sending message {MessageId} to module {Type}", pending.MessageId, destinationModule.GetType());
+                    logger.LogError(ex, "Error sending message {MessageId} to module {Type} on attempt {Attempt}: it stays in the outbox to be retried", pending.MessageId, destinationModule.GetType(), pending.Attempt);
                     (failures ??= []).Add(ex);
                 }
             }

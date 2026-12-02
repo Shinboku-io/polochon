@@ -85,16 +85,32 @@ namespace Polochon.Messaging.AzureQueue.Tests
             Assert.Throws<ArgumentNullException>(() => builder.WithAzureQueueInbox(null!));
         }
 
-        /// <summary><c>WithAzureQueueInbox</c> refuses a max dequeue count below one at registration.</summary>
-        [Fact(DisplayName = "WithAzureQueueInbox rejects a max dequeue count below one")]
-        public void WithAzureQueueInboxRejectsMaxDequeueCountBelowOne()
+        /// <summary><c>WithAzureQueueInbox</c> refuses invalid options at registration, not when the module first resolves its inbox.</summary>
+        [Theory(DisplayName = "WithAzureQueueInbox rejects invalid options")]
+        [InlineData(0, 60)]
+        [InlineData(5, 0)]
+        [InlineData(5, 8 * 24 * 3600)]
+        public void WithAzureQueueInboxRejectsInvalidOptions(int warningThreshold, int visibilitySeconds)
         {
             var services = new ServiceCollection();
             var builder = services.AddModule<FakeModule>();
             var options = CreateOptions();
-            options.MaxDequeueCount = 0;
+            options.DequeueCountWarningThreshold = warningThreshold;
+            options.VisibilityTimeout = TimeSpan.FromSeconds(visibilitySeconds);
 
             _ = Assert.Throws<ArgumentOutOfRangeException>(() => builder.WithAzureQueueInbox(options));
+        }
+
+        /// <summary>The obsolete <c>MaxDequeueCount</c> still compiles, and now only sets the warning threshold.</summary>
+        [Fact(DisplayName = "MaxDequeueCount forwards to the dequeue count warning threshold")]
+        public void MaxDequeueCountForwardsToWarningThreshold()
+        {
+            var options = CreateOptions();
+#pragma warning disable CS0618 // Testing the obsolete member on purpose.
+            options.MaxDequeueCount = 12;
+            Assert.Equal(12, options.DequeueCountWarningThreshold);
+            Assert.Equal(12, options.MaxDequeueCount);
+#pragma warning restore CS0618
         }
     }
 }

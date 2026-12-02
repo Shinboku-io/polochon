@@ -40,7 +40,10 @@ namespace Polochon.Messaging.SqlServer
 
             Release = $"""
                 UPDATE {table}
-                SET [LeaseId] = NULL, [LockedUntil] = NULL, [Attempts] = [Attempts] - @undo, [LastError] = COALESCE(@error, [LastError])
+                SET [LeaseId] = NULL,
+                    [LockedUntil] = CASE WHEN @delaySeconds > 0 THEN DATEADD(second, @delaySeconds, SYSUTCDATETIME()) END,
+                    [Attempts] = [Attempts] - @undo,
+                    [LastError] = COALESCE(@error, [LastError])
                 WHERE [Sequence] = @sequence AND [LeaseId] = @lease;
                 """;
 
@@ -57,12 +60,13 @@ namespace Polochon.Messaging.SqlServer
         /// </summary>
         public string Claim { get; }
 
-        /// <summary>Marks a leased row processed, with <c>@error</c> as the reason when it is dead-lettered.</summary>
+        /// <summary>Marks a leased row processed, with <c>@error</c> as the reason when it is dead-lettered as unreadable.</summary>
         public string Complete { get; }
 
         /// <summary>
-        /// Gives a leased row back for a later attempt, recording <c>@error</c> if not null and
-        /// taking <c>@undo</c> (0 or 1) off its attempts when it was never handed out.
+        /// Gives a leased row back for a later attempt, leasable again in <c>@delaySeconds</c> (at
+        /// once when 0), recording <c>@error</c> if not null and taking <c>@undo</c> (0 or 1) off
+        /// its attempts when it was never handed out.
         /// </summary>
         public string Release { get; }
 

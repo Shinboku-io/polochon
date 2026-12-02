@@ -527,12 +527,22 @@ services.AddModule<OrdersModule>()
 
 `UnitOfWork<TContext>` then saves integration events **in the same transaction** as the changes that raised them, and the event bus relays them **at least once**:
 
-- each message read from an outbox is settled: completed once delivered to every module handling it, abandoned otherwise and retried later;
-- after `MaxAttempts` (default 5), it goes to the module's `IErrorQueue`;
+- each message read from an outbox is settled: completed once delivered to every module handling it, abandoned otherwise and retried later, after a delay that doubles with each failed attempt (`RetryDelay`, `MaxRetryDelay`);
+- a message that can be read back is never dropped, however often its delivery fails, nor is one whose type the reading process does not know yet; only a row that cannot be read back (invalid JSON, a type that is not an integration event) goes to the module's `IErrorQueue`;
 - a reader holds a lease on a message only while it's being delivered (`LeaseDuration`, default 5 minutes), so readers in several processes never relay the same message at once, and a crashed reader's messages are taken over once its lease expires;
 - processed messages are deleted after `Retention` (default 1 day), during reads.
 
 Because delivery is at least once, a receiving module can get the same message twice, e.g. when one of several destinations failed and the message is retried for all of them. Make handlers tolerate duplicates; `OutboxMessage.MessageId` identifies a message across attempts. See the package README for every option.
+
+### Failed and invalid messages
+
+A message leaves its outbox or inbox only once its outcome is written. Polochon tells two kinds of failure apart:
+
+- **An invalid message** cannot be read back (invalid envelope or JSON, a type that is not an integration event), or its handling says it is invalid: the handler throws a `PoisonMessageException` or a `MessageValidationException`, or the command an `IntegrationEventToCommandHandler` mapped it to fails in a way its `IsPoison(CommandResult)` calls poison (by default, a validation failure; override it to also dead-letter business rejections that retrying cannot change). It is written to the module's `IErrorQueue` with its original content and the reason, and only then removed. If the error queue cannot be written to, the message stays where it is and the failure surfaces.
+- **A valid message that fails** (any other exception) points to a bug or an unavailable dependency, not to the message. It is never removed, dead-lettered or treated as handled: it stays in the inbox or outbox and is retried, whatever its attempt count. A drain goes on past it, but stops after `InboxProcessingOptions.MaxConsecutiveFailures` (default 3) failures in a row, as something they all depend on is likely down. `InboxDrainResult.Error` reports the first failure, and the inbox processor waits `InboxProcessingOptions.RetryDelay` before reading the inbox again.
+- **A message of an unknown type** - e.g. raised by a newer version of its sender during a rolling deployment - is treated as valid: left where it is, with a warning, until a process that knows the type reads it.
+
+Watch for messages that keep failing: the Azure Queue inbox logs a warning above `DequeueCountWarningThreshold` receptions, and the SQL Server outbox an error above `AttemptWarningThreshold` attempts. The in-memory inbox and outbox publish their backlog as gauges on each module's meter (`polochon.messaging.memory.pending`, `.oldest_age` and `.max_attempt`, tagged `polochon.queue`). They are not durable: a stuck message only goes away when the process restarts, so use the durable providers in production.
 
 ## Repository layout
 

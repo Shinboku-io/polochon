@@ -66,11 +66,33 @@ namespace Polochon.Messaging
         public TimeSpan? IdleSweep { get; set; }
 
         /// <summary>
+        /// How long to wait before reading the inbox again after a drain stopped on a message that
+        /// failed (see <see cref="InboxDrainResult.Error"/>), in either mode. The message stays in
+        /// the inbox and is retried. Must be positive. Defaults to 5 seconds.
+        /// </summary>
+        public TimeSpan RetryDelay { get; set; } = TimeSpan.FromSeconds(5);
+
+        /// <summary>
+        /// How many valid messages in a row may fail before a drain stops. A single failing message
+        /// does not hold the others back: the drain leaves it in the inbox and goes on. Several in a
+        /// row point to something they all depend on being down, so the drain stops instead of
+        /// failing every message in turn, and the next one waits <see cref="RetryDelay"/>. Must be at
+        /// least 1. Defaults to <see cref="DefaultMaxConsecutiveFailures"/>.
+        /// </summary>
+        public int MaxConsecutiveFailures { get; set; } = DefaultMaxConsecutiveFailures;
+
+        /// <summary>The default <see cref="MaxConsecutiveFailures"/>, also used by <c>ModuleBase.ProcessInboxAsync</c>.</summary>
+        public const int DefaultMaxConsecutiveFailures = 3;
+
+        /// <summary>
         /// Throws if these options cannot drive an <see cref="InboxProcessor"/>.
         /// </summary>
-        /// <exception cref="ArgumentOutOfRangeException"><see cref="Mode"/> is not a defined value, <see cref="Clock"/> is not positive in <see cref="InboxProcessingMode.Polling"/> mode, or <see cref="IdleSweep"/> is set but not positive in <see cref="InboxProcessingMode.InProcess"/> mode.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><see cref="Mode"/> is not a defined value, <see cref="Clock"/> is not positive in <see cref="InboxProcessingMode.Polling"/> mode, <see cref="IdleSweep"/> is set but not positive in <see cref="InboxProcessingMode.InProcess"/> mode, <see cref="RetryDelay"/> is not positive, or <see cref="MaxConsecutiveFailures"/> is less than 1.</exception>
         internal void Validate()
         {
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(RetryDelay, TimeSpan.Zero, nameof(RetryDelay));
+            ArgumentOutOfRangeException.ThrowIfLessThan(MaxConsecutiveFailures, 1, nameof(MaxConsecutiveFailures));
+
             switch (Mode)
             {
                 case InboxProcessingMode.Polling:

@@ -6,7 +6,114 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.7.0] - Unreleased
+## [0.7.1] - Unreleased
+
+Fix release: a valid message is never erased or dead-lettered any more. A message leaves its inbox
+or outbox only once its outcome is written; only an **invalid** message (it cannot be read back, or
+its handling says it is invalid) goes to the error queue, and only once the error queue has it. A
+valid message whose handling or delivery fails is a fault of the process, not of the message: it
+stays where it is and is retried, however often it fails. Released by tagging `v0.7.1`.
+
+### Fixed
+
+- `InboxProcessor`, `ModuleBase.ProcessInboxAsync()` and `DrainInboxAsync<TModule>()` no longer
+  dead-letter, then delete, a valid message whose handler throws. It is left in the inbox and
+  retried by a later drain, and the drain goes on with the next message. Only an invalid message
+  is dead-lettered (see `PoisonMessageException.IsPoison`). An error queue that fails is no longer
+  swallowed: the message stays in the inbox, and the failure is reported.
+- `AzureQueueInbox` no longer rejects a valid message as poison once its dequeue count exceeds
+  `MaxDequeueCount`: it is handed out again, with a warning logged.
+- `AzureQueueInbox` no longer deletes a message whose error-queue write failed (an unreadable
+  envelope, or one dead-lettered by its handler): the write now throws, and the message stays in
+  the inbox queue.
+- `AzureQueueInbox` receives one message at a time, and keeps it invisible while it is handled by
+  renewing its visibility timeout. It used to receive batches of up to 32 messages under a single
+  timeout while handling them one by one, so later messages of a batch could become visible again,
+  be handled twice, and fail to be deleted because of an outdated pop receipt.
+- `SqlServerOutbox` no longer dead-letters a valid message after `MaxAttempts` failed deliveries,
+  nor rejects as poison a row leased more than `MaxAttempts` times. It stays pending and is retried
+  after a delay that doubles with each attempt. A row that cannot be read back (invalid JSON, a type
+  that is not an integration event) is now written to the error queue with its original content
+  before it is marked processed (it used to be only marked processed), and stays pending if the
+  error queue fails.
+- A message whose type the reading process cannot load - e.g. raised by a newer version during a
+  rolling deployment - is no longer dead-lettered (`AzureQueueInbox`) or marked processed
+  (`SqlServerOutbox`): it is kept and retried, with a warning, until a process that knows the type
+  reads it.
+- `MemoryOutbox` retries an abandoned message on the next relay pass instead of dropping it.
+
+### Added
+
+- `PoisonMessageException`, and `PoisonMessageException.IsPoison(exception)`: which exceptions mark
+  a message as invalid - a `PoisonMessageException`, a `MessageValidationException`, an
+  `IntegrationEventHandlingException` flagged as poison (new `IsPoison`), or an `AggregateException`
+  of those. Throw it from a handler to have a message dead-lettered.
+- `IntegrationEventToCommandHandler.IsPoison(CommandResult)`: whether a failed result of the mapped
+  command means the event is invalid (dead-lettered) rather than retried. Defaults to a validation
+  failure (`IntegrationEventHandlingException.IsValidationFailure(result)`); override it to also
+  dead-letter business rejections, e.g. every failure but `ResultCode.UnexpectedError`. The new
+  `IntegrationEventHandlingException(event, result, isPoison)` constructor carries the decision.
+- `IInboxReceiver.ReceiveMessagesAsync()` and `InboxMessage`: inbox messages settled explicitly
+  with `CompleteAsync()` (removed), `DeadLetterAsync(reason)` (written to the error queue, then
+  removed; throws and keeps the message if the error queue fails) or `AbandonAsync(reason)` (left in
+  the inbox for a later attempt), with their `Attempt` number. Implemented by the in-memory and Azure
+  Queue inboxes, and used by the inbox processor when the module's inbox implements it.
+- `IErrorQueue.PublishUnreadableMessageAsync(UnreadableMessage, exception)`: records a message that
+  could not be read back, with its original content and origin (see Breaking).
+- `InboxDrainResult.DeadLettered` and `InboxDrainResult.Error` (the first failure that left a
+  message in the inbox), and `InboxProcessingOptions.RetryDelay` (default 5 seconds): how long the
+  inbox processor waits before reading the inbox again after such a failure.
+- `InboxProcessingOptions.MaxConsecutiveFailures` (default 3): a drain goes on past a failing
+  message, so one bad message does not hold the others back, but stops after that many failures in
+  a row, when a shared dependency is likely down.
+- `PersistentInboxOptions.VisibilityTimeout` (default 1 minute) and
+  `PersistentInboxOptions.DequeueCountWarningThreshold` (default 5).
+  `IQueueClientProxy.UpdateMessageVisibilityAsync`, used to renew a message's visibility.
+  `ErrorMessageEnvelope.SourceQueue`, `SourceMessageId` and `DequeueCount`.
+- `SqlServerOutboxOptions.RetryDelay` (default 5 seconds), `MaxRetryDelay` (default 5 minutes) and
+  `AttemptWarningThreshold` (default 5).
+- The in-memory inbox and outbox publish their backlog as gauges on the module's meter:
+  `polochon.messaging.memory.pending`, `polochon.messaging.memory.oldest_age` and
+  `polochon.messaging.memory.max_attempt`, tagged `polochon.queue` (`inbox` or `outbox`). They are
+  not durable, and never drop a valid message: a message stuck in memory only goes away with a
+  restart, so alert on these.
+
+### Changed
+
+- **Behavior:** a handler failure is retried instead of dead-lettered. A message whose handler
+  keeps throwing - including an `IntegrationEventToCommandHandler` whose command reports a business
+  failure (a `BusinessRuleException` code) - is now retried forever, with errors logged. Migration:
+  override `IsPoison(CommandResult)` on converters whose rejections must be dead-lettered, or throw a
+  `PoisonMessageException` from a handler. `InboxDrainResult.Failed` now counts both the messages dead-lettered and
+  those left in the inbox; `Error` says whether one was left.
+- `IErrorQueue` implementations must throw when they cannot record a message: the message is only
+  removed from its source once recorded.
+- `IInboxReader.ReadAllMessagesAsync()` on `AzureQueueInbox` deletes a message once the next one is
+  requested, and keeps it if the caller's loop stops first (e.g. its body throws). It now throws when
+  an unreadable message cannot be written to the error queue.
+- `MemoryErrorQueue` keeps the last 1,000 entries of each kind instead of every entry (every entry
+  is still logged).
+- `MemoryInbox` is documented as not durable: a message is lost if the process stops while it is
+  being handled.
+
+### Deprecated
+
+- `PersistentInboxOptions.MaxDequeueCount`: now only sets `DequeueCountWarningThreshold`. Migration:
+  rename it; nothing is rejected for its dequeue count any more.
+- `SqlServerOutboxOptions.MaxAttempts`: now only sets `AttemptWarningThreshold`. Migration: rename
+  it; nothing is dead-lettered for its attempt count any more. Tune `RetryDelay`/`MaxRetryDelay`
+  instead.
+
+### Breaking (implementations only)
+
+- `IErrorQueue` has a new member, `PublishUnreadableMessageAsync`: a custom error queue must
+  implement it, writing the unreadable message's content and origin wherever it keeps failures (and
+  throwing when it cannot).
+- `IQueueClientProxy` has a new member, `UpdateMessageVisibilityAsync`: a custom implementation (e.g.
+  a test fake) must add it.
+- Code only calling the kernel's APIs is unaffected.
+
+## [0.7.0] - 2026-12-02
 
 Minor release with breaking changes (pre-1.0): the outbox reader contract now settles every
 message it reads, so a durable outbox can retry them. Released by tagging `v0.7.0`.

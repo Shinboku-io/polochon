@@ -110,6 +110,42 @@ namespace Polochon.Tests.Messaging
             }
         }
 
+        /// <summary>An event of its own, handled by <see cref="RejectingEventToCommandHandler"/> only.</summary>
+        public sealed record RejectedEvent : IIntegrationEvent
+        {
+            /// <summary>Creates the event with the given payload.</summary>
+            public RejectedEvent(string payload)
+            {
+                Payload = payload;
+            }
+
+            /// <summary>An arbitrary marker value.</summary>
+            public string Payload { get; init; }
+
+            /// <inheritdoc/>
+            public Guid Id { get; init; } = Guid.NewGuid();
+
+            /// <inheritdoc/>
+            public DateTimeOffset OccurredAt { get; init; } = DateTimeOffset.UtcNow;
+        }
+
+        /// <summary>Dead-letters every business rejection: only unexpected errors are retried.</summary>
+        public sealed class RejectingEventToCommandHandler : IntegrationEventToCommandHandler<RejectedEvent, TestCommand>
+        {
+            /// <summary>Creates the handler.</summary>
+            public RejectingEventToCommandHandler(IPolochonDispatcher dispatcher)
+                : base(dispatcher)
+            {
+            }
+
+            /// <inheritdoc/>
+            protected override TestCommand Map(RejectedEvent integrationEvent) => new(integrationEvent.Payload);
+
+            /// <inheritdoc/>
+            protected override bool IsPoison(CommandResult result)
+                => result.Result.Code != ResultCode.UnexpectedError.Code;
+        }
+
         /// <summary>Translates <see cref="TestIntegrationEvent"/> into <see cref="TestCommand"/>.</summary>
         public sealed class TestEventToCommandHandler : IntegrationEventToCommandHandler<TestIntegrationEvent, TestCommand>
         {
@@ -191,6 +227,28 @@ namespace Polochon.Tests.Messaging
                 async () => await publisher.PublishAsync(new TestIntegrationEvent("fail"), TestContext.Current.CancellationToken));
 
             Assert.Equal(RejectedCode, exception.Result.Result);
+
+            // A business rejection is retried by default: only a validation failure is poison.
+            Assert.False(exception.IsPoison);
+            Assert.False(PoisonMessageException.IsPoison(exception));
+        }
+
+        /// <summary>A converter overriding <c>IsPoison</c> flags its business rejections as poison, to be dead-lettered.</summary>
+        [Fact(DisplayName = "A converter overriding IsPoison flags a business rejection as poison")]
+        public async Task OverriddenIsPoisonFlagsRejectionAsPoison()
+        {
+            var services = new ServiceCollection();
+            services.AddSingleton<Recorder>();
+            services.AddDispatcher(typeof(RejectingEventToCommandHandler), typeof(TestCommandHandler));
+
+            var provider = services.BuildServiceProvider();
+            var publisher = provider.GetRequiredService<INotificationPublisher>();
+
+            var exception = await Assert.ThrowsAsync<IntegrationEventHandlingException>(
+                async () => await publisher.PublishAsync(new RejectedEvent("fail"), TestContext.Current.CancellationToken));
+
+            Assert.True(exception.IsPoison);
+            Assert.True(PoisonMessageException.IsPoison(exception));
         }
 
         /// <summary>An overridden result hook receives every result, failures included, without throwing.</summary>

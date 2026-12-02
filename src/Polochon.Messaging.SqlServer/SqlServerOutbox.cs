@@ -28,9 +28,17 @@ namespace Polochon.Messaging.SqlServer
     /// <see cref="SqlServerOutboxOptions.LeaseDuration"/>, so concurrent readers in other processes
     /// never relay the same row at the same time. A lease is only held while the message is being
     /// delivered: <see cref="CompleteAsync"/> marks the row processed, <see cref="AbandonAsync"/>
-    /// gives it back for a later attempt, or past <see cref="SqlServerOutboxOptions.MaxAttempts"/>
-    /// sends it to the module's <see cref="IErrorQueue"/>. A lease only runs out when the process
-    /// holding it dies, and the row is then leased again: delivery is at least once.
+    /// gives it back for a later attempt, after <see cref="SqlServerOutboxOptions.RetryDelay"/>
+    /// doubled for each failed attempt. A lease only runs out when the process holding it dies, and
+    /// the row is then leased again: delivery is at least once.
+    /// </para>
+    /// <para>
+    /// <b>Never dropped.</b> A message that can be read back stays pending until it is delivered,
+    /// however often its delivery fails: a failing delivery is a problem of the process or of a
+    /// destination, not of the message. So does a row whose type this process does not know (e.g.
+    /// written by a newer version during a rolling deployment). Only a row that cannot be read back
+    /// (invalid JSON, or a type that is not an integration event) is sent to the module's
+    /// <see cref="IErrorQueue"/>, with its original content, and only then marked processed.
     /// </para>
     /// <para>
     /// <b>Cost when idle.</b> The table is read on a relay pass only when this process committed a
@@ -62,7 +70,7 @@ namespace Polochon.Messaging.SqlServer
         /// </summary>
         /// <param name="scopeFactory">Creates the DI scope each database operation resolves its <see cref="IDbContextFactory{TContext}"/> from.</param>
         /// <param name="options">Leases, retries, retention and read frequency.</param>
-        /// <param name="errorQueue">Where a message is sent once it has used up its delivery attempts.</param>
+        /// <param name="errorQueue">Where a row that cannot be read back is sent (see <see cref="IErrorQueue.PublishUnreadableMessageAsync"/>).</param>
         /// <param name="logger">Logger, resolved through the standard Microsoft.Extensions.Logging pipeline.</param>
         /// <param name="timeProvider">Clock used to pace reads and cleanups in this process; leases use the database clock. Defaults to <see cref="TimeProvider.System"/>.</param>
         /// <exception cref="ArgumentNullException">A required argument is <c>null</c>.</exception>
@@ -222,9 +230,11 @@ namespace Polochon.Messaging.SqlServer
 
         /// <inheritdoc/>
         /// <remarks>
-        /// Once the message has used up <see cref="SqlServerOutboxOptions.MaxAttempts"/>, it is
-        /// sent to the module's <see cref="IErrorQueue"/> with <paramref name="exception"/> and
-        /// marked processed. Otherwise it is given back, to be leased again by a later pass.
+        /// The message is given back, with <paramref name="exception"/> recorded in its
+        /// <c>LastError</c> column, to be leased again after <see cref="SqlServerOutboxOptions.RetryDelay"/>
+        /// doubled for each earlier failed attempt, up to <see cref="SqlServerOutboxOptions.MaxRetryDelay"/>.
+        /// It is never dead-lettered: past <see cref="SqlServerOutboxOptions.AttemptWarningThreshold"/>
+        /// attempts, the failure is logged as an error instead of a warning.
         /// </remarks>
         /// <exception cref="ArgumentException"><paramref name="message"/> was not read from this outbox.</exception>
         public async ValueTask AbandonAsync(OutboxMessage message, Exception exception, CancellationToken cancellationToken)
@@ -232,35 +242,20 @@ namespace Polochon.Messaging.SqlServer
             var leased = Own(message);
             ArgumentNullException.ThrowIfNull(exception);
 
+            var delay = RetryDelayAfter(leased.Attempt);
+            logger.Log(
+                leased.Attempt > options.AttemptWarningThreshold ? LogLevel.Error : LogLevel.Warning,
+                exception,
+                "Outbox message {MessageId} ({MessageType}) failed delivery attempt {Attempt}: it stays pending and is retried in {RetryDelay}",
+                leased.MessageId,
+                leased.Message.GetType(),
+                leased.Attempt,
+                delay);
+
             await using var scope = scopeFactory.CreateAsyncScope();
             await using var context = await CreateContextAsync(scope, cancellationToken);
-            var sql = OutboxSql.For(context);
 
-            if (leased.Attempt >= options.MaxAttempts)
-            {
-                logger.LogError(
-                    exception,
-                    "Outbox message {MessageId} ({MessageType}) failed delivery attempt {Attempt} of {MaxAttempts}: sending it to the error queue",
-                    leased.MessageId,
-                    leased.Message.GetType(),
-                    leased.Attempt,
-                    options.MaxAttempts);
-
-                await DeadLetterAsync(context, sql, leased.Sequence, leased.LeaseId, leased.MessageId, leased.Message, exception, cancellationToken);
-            }
-            else
-            {
-                logger.LogWarning(
-                    exception,
-                    "Outbox message {MessageId} ({MessageType}) failed delivery attempt {Attempt} of {MaxAttempts}: it will be retried",
-                    leased.MessageId,
-                    leased.Message.GetType(),
-                    leased.Attempt,
-                    options.MaxAttempts);
-
-                _ = await ReleaseAsync(context, sql, leased.Sequence, leased.LeaseId, Describe(exception), undo: 0, cancellationToken);
-            }
-
+            _ = await ReleaseAsync(context, OutboxSql.For(context), leased.Sequence, leased.LeaseId, Describe(exception), undo: 0, delay, cancellationToken);
             leased.Settled = true;
         }
 
@@ -281,6 +276,22 @@ namespace Polochon.Messaging.SqlServer
         {
             var text = $"{exception.GetType().FullName}: {exception.Message}";
             return text.Length <= ModelBuilderExtensions.MaxErrorLength ? text : text[..ModelBuilderExtensions.MaxErrorLength];
+        }
+
+        /// <summary>
+        /// Whether <paramref name="messageType"/> is a well-formed type name that this process
+        /// cannot load - unlike a malformed one, which makes the row unreadable.
+        /// </summary>
+        private static bool IsUnknownType(string messageType)
+        {
+            try
+            {
+                return Type.GetType(messageType, throwOnError: false) is null;
+            }
+            catch (Exception ex) when (ex is ArgumentException or IOException or BadImageFormatException)
+            {
+                return false;
+            }
         }
 
         private static string GetTypeName(Type type) => $"{type.FullName}, {type.Assembly.GetName().Name}";
@@ -335,11 +346,28 @@ namespace Polochon.Messaging.SqlServer
         }
 
         /// <summary>
-        /// Turns a leased row into the message handed out to the reader, or dead-letters it and
-        /// returns <c>null</c> if it cannot be read back or already used up its attempts.
+        /// Turns a leased row into the message handed out to the reader, or returns <c>null</c>:
+        /// after giving the row back for later when its type is unknown to this process, or after
+        /// dead-lettering it when it cannot be read back.
         /// </summary>
         private async Task<SqlServerOutboxMessage?> ToMessageAsync(TContext context, OutboxSql sql, ClaimedRow row, Guid leaseId)
         {
+            if (IsUnknownType(row.MessageType))
+            {
+                // E.g. written by a newer version of this module during a rolling deployment: a
+                // valid message this process cannot read yet. Kept pending, retried later.
+                var delay = RetryDelayAfter(row.Attempts);
+                logger.Log(
+                    row.Attempts > options.AttemptWarningThreshold ? LogLevel.Error : LogLevel.Warning,
+                    "Outbox message {MessageId} has type {MessageType}, unknown to this process: it stays pending and is retried in {RetryDelay}",
+                    row.MessageId,
+                    row.MessageType,
+                    delay);
+
+                _ = await ReleaseAsync(context, sql, row.Sequence, leaseId, $"Type '{row.MessageType}' is unknown to the process that read it.", undo: 0, delay, CancellationToken.None);
+                return null;
+            }
+
             IIntegrationEvent? message;
             Exception? readError = null;
             try
@@ -354,52 +382,65 @@ namespace Polochon.Messaging.SqlServer
 
             if (message is null)
             {
-                var reason = readError ?? new InvalidOperationException($"Outbox message type '{row.MessageType}' is unknown, or not an integration event.");
-                logger.LogError(
-                    reason,
-                    "Outbox message {MessageId} ({MessageType}) cannot be read back: marked processed without delivery, with the reason in its LastError column",
-                    row.MessageId,
-                    row.MessageType);
-
-                await DeadLetterAsync(context, sql, row.Sequence, leaseId, row.MessageId, message: null, reason, CancellationToken.None);
+                var reason = readError ?? new InvalidOperationException($"Outbox message type '{row.MessageType}' is not an integration event.");
+                await DeadLetterUnreadableAsync(context, sql, row, leaseId, reason);
                 return null;
             }
 
-            if (row.Attempts > options.MaxAttempts)
+            if (row.Attempts > options.AttemptWarningThreshold)
             {
-                var reason = new InvalidOperationException(
-                    $"Outbox message '{row.MessageId}' was leased {row.Attempts} times, more than the {options.MaxAttempts} allowed, without its delivery ever completing (e.g. the process crashed, or the delivery outlasted the lease): rejected as poison without being delivered again.");
-                logger.LogError(reason, "Outbox message {MessageId} ({MessageType}) rejected as poison", row.MessageId, row.MessageType);
-
-                await DeadLetterAsync(context, sql, row.Sequence, leaseId, row.MessageId, message, reason, CancellationToken.None);
-                return null;
+                // Leased again and again: earlier deliveries failed, or never finished (e.g. the
+                // process crashed, or the delivery outlasted the lease). Still a valid message.
+                logger.LogError(
+                    "Outbox message {MessageId} ({MessageType}) leased for delivery attempt {Attempt}: it is kept and retried, check why its delivery keeps failing",
+                    row.MessageId,
+                    row.MessageType,
+                    row.Attempts);
             }
 
             return new SqlServerOutboxMessage(this, row.Sequence, leaseId, row.MessageId, message, row.Attempts);
         }
 
         /// <summary>
-        /// Sends <paramref name="message"/> (when it could be read back) to the error queue, then
-        /// marks its row processed with <paramref name="reason"/>. If the error queue fails, the
-        /// row is given back instead, so the message is not lost.
+        /// Sends a row that cannot be read back to the error queue, as it is stored, then marks it
+        /// processed with <paramref name="reason"/>. If the error queue fails, the row stays
+        /// pending and is tried again later.
         /// </summary>
-        private async Task DeadLetterAsync(TContext context, OutboxSql sql, long sequence, Guid leaseId, Guid messageId, IIntegrationEvent? message, Exception reason, CancellationToken cancellationToken)
+        private async Task DeadLetterUnreadableAsync(TContext context, OutboxSql sql, ClaimedRow row, Guid leaseId, Exception reason)
         {
-            if (message is not null)
+            logger.LogError(reason, "Outbox message {MessageId} ({MessageType}) cannot be read back: moving it to the error queue", row.MessageId, row.MessageType);
+
+            try
             {
-                try
-                {
-                    await errorQueue.PublishFailedMessageAsync(message, reason, CancellationToken.None);
-                }
-                catch (Exception ex)
-                {
-                    logger.LogError(ex, "Error queue failed for outbox message {MessageId}: it stays in the outbox for a later attempt", messageId);
-                    _ = await ReleaseAsync(context, sql, sequence, leaseId, Describe(reason), undo: 0, cancellationToken);
-                    return;
-                }
+                var unreadable = new UnreadableMessage(
+                    Source: $"outbox:{context.Model.FindEntityType(typeof(OutboxRecord))?.GetSchemaQualifiedTableName()}",
+                    MessageId: row.MessageId.ToString(),
+                    MessageType: row.MessageType,
+                    Content: row.Payload,
+                    Attempt: row.Attempts);
+
+                await errorQueue.PublishUnreadableMessageAsync(unreadable, reason, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                var delay = RetryDelayAfter(row.Attempts);
+                logger.LogError(ex, "Error queue failed for unreadable outbox message {MessageId}: it stays pending and is tried again in {RetryDelay}", row.MessageId, delay);
+                _ = await ReleaseAsync(context, sql, row.Sequence, leaseId, Describe(reason), undo: 0, delay, CancellationToken.None);
+                return;
             }
 
-            await MarkProcessedAsync(context, sql, sequence, leaseId, messageId, Describe(reason), cancellationToken);
+            await MarkProcessedAsync(context, sql, row.Sequence, leaseId, row.MessageId, Describe(reason), CancellationToken.None);
+        }
+
+        /// <summary>
+        /// How long a message waits before its next attempt once attempt <paramref name="attempt"/>
+        /// failed: <see cref="SqlServerOutboxOptions.RetryDelay"/> doubled for each earlier failed
+        /// attempt, up to <see cref="SqlServerOutboxOptions.MaxRetryDelay"/>, in whole seconds.
+        /// </summary>
+        private TimeSpan RetryDelayAfter(int attempt)
+        {
+            var seconds = options.RetryDelay.TotalSeconds * Math.Pow(2, Math.Clamp(attempt - 1, 0, 30));
+            return TimeSpan.FromSeconds(Math.Min(seconds, options.MaxRetryDelay.TotalSeconds));
         }
 
         private async Task MarkProcessedAsync(TContext context, OutboxSql sql, long sequence, Guid leaseId, Guid messageId, string? error, CancellationToken cancellationToken)
@@ -423,13 +464,14 @@ namespace Polochon.Messaging.SqlServer
             }
         }
 
-        private async Task<int> ReleaseAsync(TContext context, OutboxSql sql, long sequence, Guid leaseId, string? error, int undo, CancellationToken cancellationToken)
+        private static async Task<int> ReleaseAsync(TContext context, OutboxSql sql, long sequence, Guid leaseId, string? error, int undo, TimeSpan delay, CancellationToken cancellationToken)
             => await context.Database.ExecuteSqlRawAsync(
                 sql.Release,
                 [
                     new SqlParameter("@sequence", SqlDbType.BigInt) { Value = sequence },
                     new SqlParameter("@lease", SqlDbType.UniqueIdentifier) { Value = leaseId },
                     new SqlParameter("@undo", SqlDbType.Int) { Value = undo },
+                    new SqlParameter("@delaySeconds", SqlDbType.Int) { Value = (int)delay.TotalSeconds },
                     ErrorParameter(error),
                 ],
                 cancellationToken);
@@ -444,7 +486,7 @@ namespace Polochon.Messaging.SqlServer
             {
                 try
                 {
-                    _ = await ReleaseAsync(context, sql, message.Sequence, message.LeaseId, error: null, undo: message.Yielded ? 0 : 1, CancellationToken.None);
+                    _ = await ReleaseAsync(context, sql, message.Sequence, message.LeaseId, error: null, undo: message.Yielded ? 0 : 1, TimeSpan.Zero, CancellationToken.None);
                     message.Settled = true;
                 }
                 catch (Exception ex)

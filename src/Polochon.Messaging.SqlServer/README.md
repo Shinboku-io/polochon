@@ -6,7 +6,7 @@ By default, a module's integration events go to an in-memory outbox once its tra
 
 - integration events are saved **in the same transaction** as the changes that raised them: both are saved, or neither is;
 - the event bus relays them **at least once**: a delivery that fails or is interrupted is retried, so a receiving module can get the same message twice;
-- a message that keeps failing goes to the module's `IErrorQueue` after `MaxAttempts`.
+- a message that can be read back is never dropped: a failed delivery is retried, after a delay that doubles with each attempt, until it succeeds. Only a row that cannot be read back goes to the module's `IErrorQueue`.
 
 ## Setup
 
@@ -39,8 +39,10 @@ The module's `UnitOfWork<OrdersDbContext>` then adds raised integration events t
 | Commit | Each integration event becomes a row (`MessageId`, type, JSON payload) saved with the module's changes. |
 | Read | The event bus leases pending rows in batches (`UPDLOCK, READPAST`), so readers in several processes never relay the same row at once. |
 | Delivered | The row is marked processed. |
-| Failed | The lease is given back and the row is retried on a later read. After `MaxAttempts`, it goes to the `IErrorQueue` and is marked processed. |
-| Process crash | The lease expires after `LeaseDuration` and another reader takes the row over. A row leased more than `MaxAttempts` times is rejected as poison. |
+| Failed | The lease is given back, and the row is leased again after `RetryDelay`, doubled for each failed attempt up to `MaxRetryDelay`. It is never dead-lettered; past `AttemptWarningThreshold` attempts each failure is logged as an error. |
+| Process crash | The lease expires after `LeaseDuration` and another reader takes the row over. |
+| Unknown type | A row whose type this process cannot load (e.g. written by a newer version during a rolling deployment) stays pending, retried after the same growing delay, with a warning. |
+| Unreadable | A row whose JSON cannot be read, or whose type is not an integration event, is sent to the `IErrorQueue` with its original content, then marked processed. If the error queue fails, the row stays pending and is tried again later. |
 | Cleanup | During reads, at most every `CleanupInterval`, processed rows older than `Retention` are deleted in batches. Pending rows are never deleted. |
 
 All dates come from the database clock, so leases hold across processes.
@@ -54,7 +56,9 @@ All dates come from the database clock, so leases hold across processes.
 | `CleanupInterval` | 5 minutes | Shortest time between two deletions of expired messages. |
 | `CleanupBatchSize` | 500 | Most rows deleted at once, to avoid locking the whole table. |
 | `ClaimBatchSize` | 50 | Most rows leased by one query. |
-| `MaxAttempts` | 5 | Delivery attempts before a message goes to the error queue. |
+| `RetryDelay` | 5 seconds | How long a message waits after a failed delivery before it is leased again. Doubles with each further failure. |
+| `MaxRetryDelay` | 5 minutes | The longest wait between two delivery attempts. |
+| `AttemptWarningThreshold` | 5 | The attempt above which failures are logged as errors instead of warnings. Replaces `MaxAttempts` (obsolete): nothing is dead-lettered for failing. |
 | `IdlePollInterval` | 10 seconds | How often the table is read when this process has committed nothing since the last read. Messages this process commits are relayed on the next bus pass regardless. |
 | `VerifyRoundTrip` | `true` | Checks before saving that each event is read back unchanged; if not, the commit throws and nothing is saved. |
 | `SerializerOptions` | `JsonSerializerDefaults.General` | How events are serialized. |
@@ -63,13 +67,13 @@ All dates come from the database clock, so leases hold across processes.
 .WithSqlServerOutbox<OrdersModule, OrdersDbContext>(new SqlServerOutboxOptions
 {
     Retention = TimeSpan.FromDays(7),
-    MaxAttempts = 10,
+    MaxRetryDelay = TimeSpan.FromMinutes(1),
 });
 ```
 
 ## Events must survive a JSON round trip
 
-Events are stored as JSON and read back when relayed. An event type that serializes but does not come back the same would only be noticed after its transaction committed: dead-lettered if it cannot be read back, or delivered with missing values. So, by default (`VerifyRoundTrip`), each event is serialized, read back and serialized again before `SaveChanges`. If the two JSONs differ, or reading back fails, the commit throws an `InvalidOperationException` and nothing is saved.
+Events are stored as JSON and read back when relayed. An event type that serializes but does not come back the same would only be noticed after its transaction committed: dead-lettered as unreadable, or delivered with missing values. So, by default (`VerifyRoundTrip`), each event is serialized, read back and serialized again before `SaveChanges`. If the two JSONs differ, or reading back fails, the commit throws an `InvalidOperationException` and nothing is saved.
 
 The error names the event type and the JSON paths that change (e.g. `$.Items[0].Price`), never their values, so personal data does not end up in logs. Usual causes:
 
@@ -82,5 +86,7 @@ Positional records and classes with public `init` properties round-trip without 
 ## Limits
 
 - Delivery is at least once: when one destination fails, every destination receives the message again on retry. Handlers must tolerate duplicates; `OutboxMessage.MessageId` identifies a message across attempts.
-- A row whose type cannot be loaded or whose payload cannot be deserialized is marked processed without delivery, with the reason in its `LastError` column and in the logs. It is deleted with the other processed rows after `Retention`.
+- A message whose delivery always fails is retried forever: watch the error logs past `AttemptWarningThreshold`. The outbox is not the place to drop it; fix the destination or the code.
+- A row whose payload cannot be deserialized is sent to the error queue through `IErrorQueue.PublishUnreadableMessageAsync`, then marked processed with the reason in its `LastError` column. If the error queue cannot record it, the row stays pending, with an error logged on every attempt.
+- A row whose type cannot be loaded is kept pending, not dead-lettered: during a rolling deployment, an older process may meet an event type only the newer version knows. An event type that was really removed is therefore retried forever: watch the warnings, and delete such rows by hand.
 - Only events committed through a `UnitOfWork` are transactional. `IOutboxWriter.PublishMessageAsync` stores the event durably, but in a transaction of its own.

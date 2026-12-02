@@ -42,7 +42,9 @@ namespace Polochon.Messaging.SqlServer.Tests
         [InlineData(nameof(SqlServerOutboxOptions.IdlePollInterval))]
         [InlineData(nameof(SqlServerOutboxOptions.CleanupBatchSize))]
         [InlineData(nameof(SqlServerOutboxOptions.ClaimBatchSize))]
-        [InlineData(nameof(SqlServerOutboxOptions.MaxAttempts))]
+        [InlineData(nameof(SqlServerOutboxOptions.AttemptWarningThreshold))]
+        [InlineData(nameof(SqlServerOutboxOptions.RetryDelay))]
+        [InlineData(nameof(SqlServerOutboxOptions.MaxRetryDelay))]
         public void WithSqlServerOutbox_RejectsInvalidOptions(string invalid)
         {
             var options = invalid switch
@@ -53,7 +55,9 @@ namespace Polochon.Messaging.SqlServer.Tests
                 nameof(SqlServerOutboxOptions.IdlePollInterval) => new SqlServerOutboxOptions { IdlePollInterval = TimeSpan.FromSeconds(-1) },
                 nameof(SqlServerOutboxOptions.CleanupBatchSize) => new SqlServerOutboxOptions { CleanupBatchSize = 0 },
                 nameof(SqlServerOutboxOptions.ClaimBatchSize) => new SqlServerOutboxOptions { ClaimBatchSize = 0 },
-                _ => new SqlServerOutboxOptions { MaxAttempts = 0 },
+                nameof(SqlServerOutboxOptions.RetryDelay) => new SqlServerOutboxOptions { RetryDelay = TimeSpan.FromMilliseconds(500) },
+                nameof(SqlServerOutboxOptions.MaxRetryDelay) => new SqlServerOutboxOptions { RetryDelay = TimeSpan.FromMinutes(1), MaxRetryDelay = TimeSpan.FromSeconds(30) },
+                _ => new SqlServerOutboxOptions { AttemptWarningThreshold = 0 },
             };
 
             var builder = new ServiceCollection().AddModule<OutboxTestModule>();
@@ -74,7 +78,20 @@ namespace Polochon.Messaging.SqlServer.Tests
             Assert.Equal(TimeSpan.FromSeconds(10), options.IdlePollInterval);
             Assert.Equal(500, options.CleanupBatchSize);
             Assert.Equal(50, options.ClaimBatchSize);
-            Assert.Equal(5, options.MaxAttempts);
+            Assert.Equal(5, options.AttemptWarningThreshold);
+            Assert.Equal(TimeSpan.FromSeconds(5), options.RetryDelay);
+            Assert.Equal(TimeSpan.FromMinutes(5), options.MaxRetryDelay);
+        }
+
+        /// <summary>The obsolete <c>MaxAttempts</c> still compiles, and now only sets the warning threshold.</summary>
+        [Fact(DisplayName = "MaxAttempts forwards to the attempt warning threshold")]
+        public void MaxAttemptsForwardsToWarningThreshold()
+        {
+#pragma warning disable CS0618 // Testing the obsolete member on purpose.
+            var options = new SqlServerOutboxOptions { MaxAttempts = 9 };
+            Assert.Equal(9, options.MaxAttempts);
+#pragma warning restore CS0618
+            Assert.Equal(9, options.AttemptWarningThreshold);
         }
 
         /// <summary>

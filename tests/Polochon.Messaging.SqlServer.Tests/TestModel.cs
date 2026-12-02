@@ -84,11 +84,34 @@ namespace Polochon.Messaging.SqlServer.Tests
         /// <summary>Every message received, in order.</summary>
         public List<(IIntegrationEvent Message, Exception Exception)> Failures { get; } = [];
 
+        /// <summary>Every unreadable message received, in order.</summary>
+        public List<(UnreadableMessage Message, Exception Exception)> Unreadable { get; } = [];
+
+        /// <summary>When set, every write throws, as if the error queue were down.</summary>
+        public bool Fail { get; set; }
+
         /// <inheritdoc/>
         public ValueTask PublishFailedMessageAsync(IIntegrationEvent message, Exception exception, CancellationToken cancellationToken)
         {
+            ThrowIfFailing();
             Failures.Add((message, exception));
             return ValueTask.CompletedTask;
+        }
+
+        /// <inheritdoc/>
+        public ValueTask PublishUnreadableMessageAsync(UnreadableMessage message, Exception exception, CancellationToken cancellationToken)
+        {
+            ThrowIfFailing();
+            Unreadable.Add((message, exception));
+            return ValueTask.CompletedTask;
+        }
+
+        private void ThrowIfFailing()
+        {
+            if (Fail)
+            {
+                throw new InvalidOperationException("Error queue down.");
+            }
         }
     }
 

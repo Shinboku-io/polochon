@@ -56,17 +56,67 @@ namespace Polochon.Tests.Messaging
             Assert.NotEqual(read[0].MessageId, read[1].MessageId);
         }
 
-        /// <summary>The in-memory outbox does not retry: an abandoned message is dropped.</summary>
-        [Fact]
-        public async Task AbandonAsync_DropsTheMessage()
+        /// <summary>An abandoned message is queued again, same id, next attempt - retried by the next pass, not the current one.</summary>
+        [Fact(DisplayName = "An abandoned message is retried on the next read, with the same id and the next attempt")]
+        public async Task AbandonedMessageIsRetriedOnNextRead()
         {
             var outbox = new MemoryOutbox();
             await outbox.PublishMessageAsync(new TestIntegrationEvent("payload"), CancellationToken.None);
-            var pending = Assert.Single(await ReadAsync(outbox));
 
-            await outbox.AbandonAsync(pending, new InvalidOperationException("delivery failed"), CancellationToken.None);
+            OutboxMessage? first = null;
+            var readInFirstPass = 0;
+            await foreach (var pending in outbox.ReadPendingMessagesAsync(CancellationToken.None))
+            {
+                readInFirstPass++;
+                first = pending;
+                await outbox.AbandonAsync(pending, new InvalidOperationException("delivery failed"), CancellationToken.None);
+            }
 
+            var retried = Assert.Single(await ReadAsync(outbox));
+            Assert.Equal(1, readInFirstPass);
+            Assert.Equal(first!.MessageId, retried.MessageId);
+            Assert.Same(first.Message, retried.Message);
+            Assert.Equal(2, retried.Attempt);
             Assert.Empty(await ReadAsync(outbox));
+        }
+
+        /// <summary>A message that keeps failing is never dropped, whatever its attempt count.</summary>
+        [Fact(DisplayName = "A message abandoned 20 times is still pending")]
+        public async Task MessageAbandonedManyTimesIsStillPending()
+        {
+            var outbox = new MemoryOutbox();
+            await outbox.PublishMessageAsync(new TestIntegrationEvent("payload"), CancellationToken.None);
+
+            for (var attempt = 1; attempt <= 20; attempt++)
+            {
+                await foreach (var pending in outbox.ReadPendingMessagesAsync(CancellationToken.None))
+                {
+                    Assert.Equal(attempt, pending.Attempt);
+                    await outbox.AbandonAsync(pending, new InvalidOperationException("delivery failed"), CancellationToken.None);
+                }
+            }
+
+            Assert.Equal(21, Assert.Single(await ReadAsync(outbox)).Attempt);
+        }
+
+        /// <summary>The backlog is visible as gauges on the module's meter: pending count, oldest age, highest attempt.</summary>
+        [Fact(DisplayName = "The outbox backlog is published as pending, oldest age and highest attempt gauges")]
+        public async Task BacklogIsPublishedAsGauges()
+        {
+            using var telemetry = new TestModuleTelemetry("gauges");
+            var outbox = new MemoryOutbox(telemetry);
+            await outbox.PublishMessageAsync(new TestIntegrationEvent("a"), CancellationToken.None);
+            await outbox.PublishMessageAsync(new TestIntegrationEvent("b"), CancellationToken.None);
+            await foreach (var pending in outbox.ReadPendingMessagesAsync(CancellationToken.None))
+            {
+                await outbox.AbandonAsync(pending, new InvalidOperationException("delivery failed"), CancellationToken.None);
+            }
+
+            var measurements = telemetry.Collect();
+
+            Assert.Equal(2, measurements[MemoryQueue<object>.PendingMetric]);
+            Assert.Equal(2, measurements[MemoryQueue<object>.MaxAttemptMetric]);
+            Assert.True(measurements[MemoryQueue<object>.OldestAgeMetric] >= 0);
         }
 
         private static async Task<List<OutboxMessage>> ReadAsync(MemoryOutbox outbox)

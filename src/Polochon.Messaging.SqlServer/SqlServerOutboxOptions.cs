@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace Polochon.Messaging.SqlServer
 {
     /// <summary>
-    /// Settings for a module's <see cref="SqlServerOutbox{TContext}"/>: leases, retries, retention
+    /// Settings for a module's <see cref="SqlServerOutbox{TContext}"/>: leases, retry delays, retention
     /// and how often the table is read.
     /// </summary>
     public sealed class SqlServerOutboxOptions
@@ -17,7 +17,7 @@ namespace Polochon.Messaging.SqlServer
         public TimeSpan LeaseDuration { get; set; } = TimeSpan.FromMinutes(5);
 
         /// <summary>
-        /// How long a delivered or dead-lettered message stays in the table before it is deleted.
+        /// How long a delivered or dead-lettered (unreadable) message stays in the table before it is deleted.
         /// Pending messages are never deleted, however old. Whole seconds, zero or more. Defaults
         /// to 1 day.
         /// </summary>
@@ -43,11 +43,36 @@ namespace Polochon.Messaging.SqlServer
         public int ClaimBatchSize { get; set; } = 50;
 
         /// <summary>
-        /// How many delivery attempts a message gets. Once the last one fails, or a message is
-        /// leased again after that many attempts (e.g. it crashed the process each time), it is
-        /// sent to the module's <c>IErrorQueue</c> and marked processed. Defaults to 5.
+        /// The delivery attempt above which a failed attempt, or leasing the message again, logs an
+        /// error instead of a warning: it keeps failing, which points to a bug or an unavailable
+        /// destination. A valid message is never dead-lettered for it: it stays pending and is
+        /// retried. Defaults to 5; must be at least 1.
         /// </summary>
-        public int MaxAttempts { get; set; } = 5;
+        public int AttemptWarningThreshold { get; set; } = 5;
+
+        /// <summary>
+        /// Replaced by <see cref="AttemptWarningThreshold"/>, which it reads and writes. A valid
+        /// message is no longer sent to the error queue after a number of attempts.
+        /// </summary>
+        [Obsolete("A valid message is no longer dead-lettered after a number of attempts: it stays pending and is retried with a growing delay (RetryDelay, MaxRetryDelay). This now only sets AttemptWarningThreshold, the attempt above which failures are logged as errors: set that instead.")]
+        public int MaxAttempts
+        {
+            get => AttemptWarningThreshold;
+            set => AttemptWarningThreshold = value;
+        }
+
+        /// <summary>
+        /// How long a message whose delivery failed waits before it is leased again. Doubles with
+        /// each further failed attempt, up to <see cref="MaxRetryDelay"/>. Whole seconds, zero or
+        /// more: zero retries it on the next read. Defaults to 5 seconds.
+        /// </summary>
+        public TimeSpan RetryDelay { get; set; } = TimeSpan.FromSeconds(5);
+
+        /// <summary>
+        /// The longest a message whose delivery failed waits before it is leased again. Whole
+        /// seconds, at least <see cref="RetryDelay"/>. Defaults to 5 minutes.
+        /// </summary>
+        public TimeSpan MaxRetryDelay { get; set; } = TimeSpan.FromMinutes(5);
 
         /// <summary>
         /// How often the table is read when this process has not written to it since the last read.
@@ -63,7 +88,7 @@ namespace Polochon.Messaging.SqlServer
         /// when read from the table: its type name must resolve to the same type, and serializing
         /// it, reading it back, then serializing it again must give the same JSON. An event that
         /// fails the check makes the commit throw, so nothing is saved - instead of being saved,
-        /// then dead-lettered or delivered with missing values once relayed. Typical causes: a
+        /// then dead-lettered as unreadable or delivered with missing values once relayed. Typical causes: a
         /// property without a public setter or matching constructor parameter, or one declared as
         /// an abstract type or interface. Costs two extra JSON operations per event. Defaults to
         /// <c>true</c>.
@@ -87,7 +112,9 @@ namespace Polochon.Messaging.SqlServer
             ArgumentOutOfRangeException.ThrowIfLessThan(IdlePollInterval, TimeSpan.Zero, nameof(IdlePollInterval));
             ArgumentOutOfRangeException.ThrowIfLessThan(CleanupBatchSize, 1, nameof(CleanupBatchSize));
             ArgumentOutOfRangeException.ThrowIfLessThan(ClaimBatchSize, 1, nameof(ClaimBatchSize));
-            ArgumentOutOfRangeException.ThrowIfLessThan(MaxAttempts, 1, nameof(MaxAttempts));
+            ArgumentOutOfRangeException.ThrowIfLessThan(AttemptWarningThreshold, 1, nameof(AttemptWarningThreshold));
+            ThrowIfNotWholeSeconds(RetryDelay, TimeSpan.Zero, nameof(RetryDelay));
+            ThrowIfNotWholeSeconds(MaxRetryDelay, RetryDelay, nameof(MaxRetryDelay));
         }
 
         private static void ThrowIfNotWholeSeconds(TimeSpan value, TimeSpan minimum, string name)

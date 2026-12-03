@@ -59,14 +59,14 @@ namespace Polochon.Messaging.SqlServer.Tests
         public DbSet<ErrorRecord> Errors => Set<ErrorRecord>();
 
         /// <inheritdoc/>
+        protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+            => configurationBuilder.AddPolochonConventions();
+
+        /// <inheritdoc/>
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             _ = modelBuilder.HasDefaultSchema(Schema);
-            _ = modelBuilder.Entity<OutboxTestAggregate>(builder =>
-            {
-                _ = builder.HasKey(x => x.Identifier);
-                _ = builder.IgnoreRaisedEvents();
-            });
+            _ = modelBuilder.Entity<OutboxTestAggregate>(builder => builder.HasKey(x => x.Identifier));
             _ = modelBuilder.AddPolochonOutbox();
             _ = modelBuilder.AddPolochonErrorQueue();
         }

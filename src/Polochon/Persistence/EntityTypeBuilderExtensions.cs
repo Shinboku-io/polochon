@@ -10,11 +10,15 @@ namespace Polochon.Persistence
     {
         /// <summary>
         /// Ignores <see cref="IDomainEventSource.DomainEvents"/> and
-        /// <see cref="IIntegrationEventSource.IntegrationEvents"/>, which EF Core's model builder
-        /// would otherwise try (and fail) to map as navigation properties to <see cref="IDomainEvent"/>
-        /// / <see cref="IIntegrationEvent"/>. Call this for every <see cref="Entity{TIdentifier}"/>-derived
-        /// aggregate root's configuration.
+        /// <see cref="IIntegrationEventSource.IntegrationEvents"/> on one aggregate. Replaced by
+        /// <see cref="ModelConfigurationBuilderExtensions.AddPolochonConventions"/>, which ignores them
+        /// on every aggregate at once.
         /// </summary>
+        /// <typeparam name="TEntity">The aggregate type.</typeparam>
+        /// <param name="builder">The aggregate's entity type builder.</param>
+        /// <returns>The same builder.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <c>null</c>.</exception>
+        [Obsolete("Call configurationBuilder.AddPolochonConventions() once in the DbContext's ConfigureConventions instead: it ignores the raised-event collections of every aggregate, wherever it is declared. This method will be removed in a later version.")]
         public static EntityTypeBuilder<TEntity> IgnoreRaisedEvents<TEntity>(this EntityTypeBuilder<TEntity> builder)
             where TEntity : class, IDomainEventSource, IIntegrationEventSource
         {

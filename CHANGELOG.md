@@ -96,6 +96,10 @@ invalid), and every queue can be monitored. A message is never dropped silently.
   constructor. `IQueueClientProxy` has two new members, for custom implementations. A message is no
   longer rejected after `MaxDequeueCount` receptions: that option is obsolete and only sets
   `DequeueCountWarningThreshold`.
+- **Deprecated:** `EntityTypeBuilder.IgnoreRaisedEvents()`, replaced by
+  `configurationBuilder.AddPolochonConventions()` in the `DbContext`'s `ConfigureConventions`, which
+  ignores the raised-event collections of every aggregate at once. It will be removed in a later
+  version.
 - **Breaking:** `IOutboxReader.AbandonAsync` is replaced by `RetryLaterAsync`; `IOutboxWriter`,
   `IInboxWriter` and `IInboxReader` have new members (`Validate`, `ReceiveMessagesAsync`), and
   `IErrorQueue` has `PublishUnreadableMessageAsync`. Custom implementations must add them.

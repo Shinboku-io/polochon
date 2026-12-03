@@ -423,7 +423,7 @@ protected override void ConfigureConventions(ModelConfigurationBuilder configura
     => configurationBuilder.AddPolochonConventions();
 ```
 
-EF Core 10 happens to leave these collections out on its own (their element types are interfaces); the conventions make it explicit, whatever the EF Core version or the aggregate. To do it for one aggregate only, `builder.IgnoreRaisedEvents()` in `modelBuilder.Entity<Order>(builder => ...)` does the same.
+EF Core 10 happens to leave these collections out on its own (their element types are interfaces); the conventions make it explicit, whatever the EF Core version or the aggregate. The per-aggregate `builder.IgnoreRaisedEvents()` is obsolete: replace its calls with the conventions.
 
 Then, in a command handler:
 

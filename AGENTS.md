@@ -106,7 +106,7 @@ This repository is part of a multi-repo workspace. Use workspace-level Taskfile.
 
 ### Tools
 
-- **.NET SDK**: Required for build/test/pack
+- **.NET SDK**: the .NET 11 SDK (see `global.json`) builds every target framework; the .NET 10 runtime is also needed to run the `net10.0` tests (both are in the dev container and installed by CI)
 - **NuGet CLI**: For package management
 - **Signing**: Strong-named assemblies for production
 
@@ -115,7 +115,8 @@ This repository is part of a multi-repo workspace. Use workspace-level Taskfile.
 ### Code Style
 
 - **Language**: C# 12+
-- **Framework**: .NET 10+
+- **Framework**: every package targets `net10.0` and `net11.0` (`TargetFrameworks` in `Directory.Build.props`); tests run on both. Code must compile on both: use `#if NET11_0_OR_GREATER` only for a real API difference
+- **Package versions**: packages released with each .NET major (`Microsoft.Extensions.*`, `Microsoft.EntityFrameworkCore*`, `Serilog.Extensions.Hosting`) get one version per framework, in the framework's `ItemGroup` of `Directory.Packages.props` with `FrameworkBound="true"` (published as a range up to the next major); other packages get one version for all frameworks
 - **Formatting**: Follow .editorconfig rules (inherited from workspace)
 - **Naming**: 
   - PascalCase for public types and members

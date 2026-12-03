@@ -3,7 +3,7 @@
 Open source .NET kernel for building modular monoliths: a CQRS mediator, isolated per-module DI containers, and pluggable cross-cutting concerns (logging today, more to come).
 
 - Hosted publicly on GitHub at `https://github.com/Shinboku-io/polochon.git`.
-- Published as `Polochon.*` NuGet packages.
+- Published as `Polochon.*` NuGet packages, each with a build for **.NET 10** (`net10.0`) and **.NET 11** (`net11.0`). A package's framework dependencies (`Microsoft.Extensions.*`, EF Core) follow the consumer's framework: `[10.0.x, 11.0.0)` on .NET 10, `[11.0.x, 12.0.0)` on .NET 11, so later servicing releases apply without a Polochon release.
 - Consumable by applications through local source references during development and package references for released versions.
 
 **Status:** pre-1.0 / alpha. Public APIs (including registration extension methods) may still change between releases.

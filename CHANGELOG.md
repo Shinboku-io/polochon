@@ -6,7 +6,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.7.1] - Unreleased
+## [0.7.2] - Unreleased
+
+Patch release, no API change: every package now ships a build for .NET 11 next to .NET 10. Released by
+tagging `v0.7.2`.
+
+### Added
+
+- `net11.0` builds of every package, alongside `net10.0`: NuGet picks the one matching the consumer.
+
+### Changed
+
+- The packages released with each .NET major (`Microsoft.Extensions.*`, `Microsoft.EntityFrameworkCore*`,
+  `Serilog.Extensions.Hosting`) are depended on through a range up to the next major, per framework:
+  `[10.0.15, 11.0.0)` on `net10.0` and `[11.0.0, 12.0.0)` on `net11.0`, instead of an exact minimum. Any
+  later servicing release (security fixes) satisfies it without a Polochon release; referencing the next
+  major's packages raises NU1608. Other dependencies keep one version for every framework.
+- On `net11.0`, dependencies the framework already provides (e.g.
+  `Microsoft.Extensions.DependencyInjection.Abstractions`) are not listed in the packages (SDK package
+  pruning).
+- Building Polochon needs the .NET 11 SDK (`global.json`), and running its tests the .NET 10 runtime too.
+- Release tooling: dependency releases compare dependencies per target framework (leaving out pruned ones),
+  and every release checks that each package ships a build for every target framework before pushing.
+
+## [0.7.1] - 2026-12-03
 
 Fix release, with breaking changes (pre-1.0): a simpler message lifecycle, so that a valid message is
 never erased nor dead-lettered. Every message is validated before it is stored, settled explicitly
@@ -110,7 +133,7 @@ A message is never dropped silently. Released by tagging `v0.7.1`.
   if the caller's loop stops first.
 - An abandoned message in `MemoryOutbox` is retried instead of dropped.
 
-## [0.7.0] - Unreleased
+## [0.7.0] - 2026-12-02
 
 Minor release with breaking changes (pre-1.0): the outbox reader contract now settles every
 message it reads, so a durable outbox can retry them. Released by tagging `v0.7.0`.

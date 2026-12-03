@@ -42,7 +42,7 @@ namespace Polochon.Messaging.SqlServer.Tests
         [InlineData(nameof(SqlServerOutboxOptions.IdlePollInterval))]
         [InlineData(nameof(SqlServerOutboxOptions.CleanupBatchSize))]
         [InlineData(nameof(SqlServerOutboxOptions.ClaimBatchSize))]
-        [InlineData(nameof(SqlServerOutboxOptions.MaxAttempts))]
+        [InlineData(nameof(SqlServerOutboxOptions.UnknownTypeRetryDelay))]
         public void WithSqlServerOutbox_RejectsInvalidOptions(string invalid)
         {
             var options = invalid switch
@@ -53,7 +53,7 @@ namespace Polochon.Messaging.SqlServer.Tests
                 nameof(SqlServerOutboxOptions.IdlePollInterval) => new SqlServerOutboxOptions { IdlePollInterval = TimeSpan.FromSeconds(-1) },
                 nameof(SqlServerOutboxOptions.CleanupBatchSize) => new SqlServerOutboxOptions { CleanupBatchSize = 0 },
                 nameof(SqlServerOutboxOptions.ClaimBatchSize) => new SqlServerOutboxOptions { ClaimBatchSize = 0 },
-                _ => new SqlServerOutboxOptions { MaxAttempts = 0 },
+                _ => new SqlServerOutboxOptions { UnknownTypeRetryDelay = TimeSpan.Zero },
             };
 
             var builder = new ServiceCollection().AddModule<OutboxTestModule>();
@@ -74,7 +74,86 @@ namespace Polochon.Messaging.SqlServer.Tests
             Assert.Equal(TimeSpan.FromSeconds(10), options.IdlePollInterval);
             Assert.Equal(500, options.CleanupBatchSize);
             Assert.Equal(50, options.ClaimBatchSize);
-            Assert.Equal(5, options.MaxAttempts);
+            Assert.Equal(TimeSpan.FromMinutes(5), options.UnknownTypeRetryDelay);
+            Assert.False(options.IncludePayloadInValidationErrors);
+        }
+
+        /// <summary>
+        /// <c>WithSqlServerErrorQueue</c> makes the module's error queue a <see cref="SqlServerErrorQueue{TContext}"/>,
+        /// also resolved as its monitor.
+        /// </summary>
+        [Fact(DisplayName = "WithSqlServerErrorQueue makes the module's error queue and its monitor the SQL Server error queue")]
+        public async Task WithSqlServerErrorQueueRegistersErrorQueueAndMonitor()
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            _ = services.AddModule<OutboxTestModule>().WithSqlServerErrorQueue<OutboxTestModule, OutboxTestDbContext>();
+            await using var provider = services.BuildServiceProvider();
+            var module = provider.GetServices<IModularModule>().OfType<OutboxTestModule>().Single();
+            await module.InitializeAsync();
+
+            var errorQueue = Assert.IsType<SqlServerErrorQueue<OutboxTestDbContext>>(module.GetRequiredService<IErrorQueue>());
+            Assert.Same(errorQueue, module.GetRequiredService<IErrorQueueMonitor>());
+        }
+
+        /// <summary>A module whose context does not map the outbox table fails at initialization, saying how to fix it.</summary>
+        [Fact(DisplayName = "WithSqlServerOutbox on a context without the outbox table fails the module's initialization")]
+        public async Task OutboxWithoutMappingFailsAtStartup()
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            _ = services.AddModule<UnmappedModule>().WithSqlServerOutbox<UnmappedModule, UnmappedDbContext>();
+            await using var provider = services.BuildServiceProvider();
+            var module = provider.GetServices<IModularModule>().OfType<UnmappedModule>().Single();
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => module.InitializeAsync());
+
+            Assert.Contains("AddPolochonOutbox()", exception.Message, StringComparison.Ordinal);
+            Assert.Contains(nameof(UnmappedDbContext), exception.Message, StringComparison.Ordinal);
+        }
+
+        /// <summary>A module whose context does not map the error queue table fails at initialization, saying how to fix it.</summary>
+        [Fact(DisplayName = "WithSqlServerErrorQueue on a context without the error table fails the module's initialization")]
+        public async Task ErrorQueueWithoutMappingFailsAtStartup()
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            _ = services.AddModule<UnmappedModule>().WithSqlServerErrorQueue<UnmappedModule, UnmappedDbContext>();
+            await using var provider = services.BuildServiceProvider();
+            var module = provider.GetServices<IModularModule>().OfType<UnmappedModule>().Single();
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => module.InitializeAsync());
+
+            Assert.Contains("AddPolochonErrorQueue()", exception.Message, StringComparison.Ordinal);
+        }
+
+        /// <summary>A module without any persistence for the context fails at initialization, saying what to register.</summary>
+        [Fact(DisplayName = "WithSqlServerOutbox without the context's persistence fails the module's initialization")]
+        public async Task OutboxWithoutPersistenceFailsAtStartup()
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            _ = services.AddModule<NoPersistenceModule>().WithSqlServerOutbox<NoPersistenceModule, OutboxTestDbContext>();
+            await using var provider = services.BuildServiceProvider();
+            var module = provider.GetServices<IModularModule>().OfType<NoPersistenceModule>().Single();
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => module.InitializeAsync());
+
+            Assert.Contains("IDbContextFactory<OutboxTestDbContext>", exception.Message, StringComparison.Ordinal);
+        }
+
+        /// <summary>The outbox registered by <c>WithSqlServerOutbox</c> is also the module's outbox monitor.</summary>
+        [Fact(DisplayName = "WithSqlServerOutbox also makes the SQL Server outbox the module's outbox monitor")]
+        public async Task WithSqlServerOutboxRegistersMonitor()
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            _ = services.AddModule<OutboxTestModule>().WithSqlServerOutbox<OutboxTestModule, OutboxTestDbContext>();
+            await using var provider = services.BuildServiceProvider();
+            var module = provider.GetServices<IModularModule>().OfType<OutboxTestModule>().Single();
+            await module.InitializeAsync();
+
+            Assert.Same(module.GetRequiredService<IOutbox>(), module.GetRequiredService<IOutboxMonitor>());
         }
 
         /// <summary>
@@ -170,5 +249,26 @@ namespace Polochon.Messaging.SqlServer.Tests
                 new SqlServerOutboxOptions(),
                 new RecordingErrorQueue(),
                 NullLogger<SqlServerOutbox<OutboxTestDbContext>>.Instance);
+
+        /// <summary>A module whose context maps neither messaging table.</summary>
+        private sealed class UnmappedModule : ModuleBase
+        {
+            public UnmappedModule()
+                : base("unmapped", [typeof(UnmappedModule).Assembly])
+            {
+            }
+
+            protected override void ConfigureAdditionalServices(IServiceCollection services)
+                => services.AddDbContextFactory<UnmappedDbContext>(options => options.UseInMemoryDatabase("unmapped-module"), ServiceLifetime.Scoped);
+        }
+
+        /// <summary>A module without any persistence.</summary>
+        private sealed class NoPersistenceModule : ModuleBase
+        {
+            public NoPersistenceModule()
+                : base("no-persistence", [typeof(NoPersistenceModule).Assembly])
+            {
+            }
+        }
     }
 }

@@ -48,8 +48,34 @@ invalid), and every queue can be monitored. A message is never dropped silently.
   `.max_attempt`; counter `polochon.messaging.postponed`). `MemoryErrorQueue` keeps its last 1,000
   messages and can be monitored.
 
+- `Polochon.Messaging.SqlServer`:
+  - `SqlServerOutbox.Validate` (JSON round trip, now always on), `RetryLaterAsync` (delay rounded
+    up to whole seconds, remaining destinations in the new `Destinations` column) and the outbox
+    monitor (`IOutboxMonitor`, every capability; abandoning writes the message to the error queue,
+    then marks it processed);
+  - `SqlServerOutboxOptions.IncludePayloadInValidationErrors` (off by default) and
+    `UnknownTypeRetryDelay` (5 minutes): a row whose type this process cannot load stays pending;
+    only invalid JSON or a type that is not an integration event is dead-lettered;
+  - `SqlServerErrorQueue<TContext>`, `modelBuilder.AddPolochonErrorQueue()` and
+    `WithSqlServerErrorQueue<TModule, TContext>()`: a durable error queue in the module's database,
+    with its monitor (`IErrorQueueMonitor`);
+  - `JsonRoundTrip` moves to `Polochon.Messaging` (public), shared by persistent queues;
+  - `WithSqlServerOutbox` and `WithSqlServerErrorQueue` check at module startup that the context
+    can be created and maps their table: a missing mapping fails the host's startup, not the first
+    message.
+- `IModuleStartupCheck`: checks registered in a module's container run once it is built
+  (`ModuleBase.InitializeAsync`); a failing one fails the initialization, naming the module.
+- `modelConfigurationBuilder.AddPolochonConventions()` (in `ConfigureConventions`): ignores the
+  `DomainEvents`/`IntegrationEvents` collections of every aggregate, so no entity needs
+  `IgnoreRaisedEvents()`.
+
 ### Changed
 
+- **Breaking (`Polochon.Messaging.SqlServer`):** add a migration for the new `Destinations` column
+  of the outbox table (and for the error queue table if you use it). `SqlServerOutboxOptions.MaxAttempts`
+  and `VerifyRoundTrip` are removed: a valid message is never dead-lettered, and validation always
+  runs (through the unit of work, or in `PublishMessageAsync`, which now throws
+  `InvalidIntegrationEventException`).
 - **Breaking:** `IOutboxReader.AbandonAsync` is replaced by `RetryLaterAsync`; `IOutboxWriter`,
   `IInboxWriter` and `IInboxReader` have new members (`Validate`, `ReceiveMessagesAsync`), and
   `IErrorQueue` has `PublishUnreadableMessageAsync`. Custom implementations must add them.

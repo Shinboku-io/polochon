@@ -2,6 +2,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Polochon.Abstractions.Messaging;
 using Polochon.Mediation;
 using Xunit;
 
@@ -53,7 +54,7 @@ namespace Polochon.Messaging.SqlServer.Tests
         }
 
         /// <summary>Creates an outbox over the test database.</summary>
-        public SqlServerOutbox<OutboxTestDbContext> CreateOutbox(SqlServerOutboxOptions options, RecordingErrorQueue errorQueue, TimeProvider? timeProvider = null)
+        public SqlServerOutbox<OutboxTestDbContext> CreateOutbox(SqlServerOutboxOptions options, IErrorQueue errorQueue, TimeProvider? timeProvider = null)
             => new(
                 Services.GetRequiredService<IServiceScopeFactory>(),
                 options,

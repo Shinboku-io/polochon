@@ -414,17 +414,16 @@ services.AddScoped<IReadOnlyRepository<Order, OrderId>, OrderRepository>();
 
 The lifetime matters: EF's own default is `Singleton`, which means an options-configuration callback (the `Action<IServiceProvider, DbContextOptionsBuilder>` overload) would only ever see the *root* provider - it could never safely resolve a scoped service (a per-request/per-tenant connection-string resolver, for example). `ServiceLifetime.Scoped` matches every other registration in this graph above.
 
-In your `DbContext`'s `OnModelCreating`, ignore the two event collections on every `Entity<TIdentifier>`-derived aggregate - otherwise EF Core's model builder tries (and fails) to map them as navigation properties:
+The two event collections of an `Entity<TIdentifier>`-derived aggregate (`DomainEvents`, `IntegrationEvents`) must never be mapped. Add Polochon's conventions once in your `DbContext`, and every aggregate gets them ignored, wherever it is declared:
 
 ```csharp
-using Polochon.Persistence; // IgnoreRaisedEvents
+using Polochon.Persistence; // AddPolochonConventions
 
-modelBuilder.Entity<Order>(builder =>
-{
-    builder.HasKey(o => o.Identifier);
-    builder.IgnoreRaisedEvents();
-});
+protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+    => configurationBuilder.AddPolochonConventions();
 ```
+
+EF Core 10 happens to leave these collections out on its own (their element types are interfaces); the conventions make it explicit, whatever the EF Core version or the aggregate. To do it for one aggregate only, `builder.IgnoreRaisedEvents()` in `modelBuilder.Entity<Order>(builder => ...)` does the same.
 
 Then, in a command handler:
 
@@ -552,22 +551,24 @@ protected override void OnModelCreating(ModelBuilder modelBuilder)
 {
     modelBuilder.HasDefaultSchema("orders");
     modelBuilder.AddPolochonOutbox();
+    modelBuilder.AddPolochonErrorQueue(); // optional: a durable error queue
 }
 
 // At registration:
 services.AddModule<OrdersModule>()
     .WithSqlServer<OrdersModule, OrdersDbContext>(connectionString)
-    .WithSqlServerOutbox<OrdersModule, OrdersDbContext>();
+    .WithSqlServerOutbox<OrdersModule, OrdersDbContext>()
+    .WithSqlServerErrorQueue<OrdersModule, OrdersDbContext>();
 ```
 
-`UnitOfWork<TContext>` then saves integration events **in the same transaction** as the changes that raised them, and the event bus relays them **at least once**:
+`UnitOfWork<TContext>` then checks each integration event (it must come back unchanged after a JSON round trip) and saves it **in the same transaction** as the changes that raised it. The event bus relays it **at least once**:
 
-- each message read from an outbox is settled: completed once delivered to every module handling it, abandoned otherwise and retried later;
-- after `MaxAttempts` (default 5), it goes to the module's `IErrorQueue`;
-- a reader holds a lease on a message only while it's being delivered (`LeaseDuration`, default 5 minutes), so readers in several processes never relay the same message at once, and a crashed reader's messages are taken over once its lease expires;
+- a reader leases a message only while delivering it (`LeaseDuration`, default 5 minutes), so readers in several processes never relay the same message at once, and a crashed reader's messages are taken over once its lease expires;
+- a message is completed once every destination has it, otherwise retried later for the remaining destinations only (stored in the `Destinations` column);
+- a message is never dropped: only a row that cannot be read back, or one abandoned from the monitor, goes to the error queue;
 - processed messages are deleted after `Retention` (default 1 day), during reads.
 
-Because delivery is at least once, a receiving module can get the same message twice, e.g. when one of several destinations failed and the message is retried for all of them. Make handlers tolerate duplicates; `OutboxMessage.MessageId` identifies a message across attempts. See the package README for every option.
+The SQL Server error queue keeps invalid and abandoned messages in a table of the module's database until they are deleted from its monitor. Both check, when the module initializes, that their table is mapped in the context: a missing `AddPolochonOutbox()`/`AddPolochonErrorQueue()` fails the host's startup with how to fix it, not the first message. See the package README for every option.
 
 ## Repository layout
 

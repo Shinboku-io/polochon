@@ -8,11 +8,7 @@ namespace Polochon.Messaging
     internal static class MemoryMonitoring
     {
         /// <summary>The type name stored with a message: "Namespace.ClassName, AssemblyName".</summary>
-        public static string TypeName(object message)
-        {
-            var type = message.GetType();
-            return $"{type.FullName}, {type.Assembly.GetName().Name}";
-        }
+        public static string TypeName(object message) => JsonRoundTrip.TypeName(message.GetType());
 
         /// <summary>The message as JSON for an operator, or an empty string if it cannot be serialized.</summary>
         public static string Content(object message)

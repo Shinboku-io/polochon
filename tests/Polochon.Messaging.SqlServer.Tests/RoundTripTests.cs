@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Polochon.Abstractions.CQRS;
 using Polochon.Abstractions.Domain;
+using Polochon.Abstractions.Messaging;
 using Polochon.Mediation;
 using Polochon.Persistence;
 using Xunit;
@@ -10,9 +11,8 @@ using Xunit;
 namespace Polochon.Messaging.SqlServer.Tests
 {
     /// <summary>
-    /// Tests for <see cref="SqlServerOutboxOptions.VerifyRoundTrip"/>: an integration event that
-    /// would not be read back unchanged makes the commit fail, so neither it nor the changes that
-    /// raised it are saved.
+    /// Tests for <see cref="SqlServerOutbox{TContext}.Validate"/>: an event that would not be read
+    /// back unchanged is invalid, so the unit of work committing it throws and saves nothing.
     /// </summary>
     public sealed class RoundTripTests : IDisposable
     {
@@ -33,95 +33,86 @@ namespace Polochon.Messaging.SqlServer.Tests
         /// <inheritdoc/>
         public void Dispose() => provider.Dispose();
 
-        /// <summary>An event that round-trips cleanly is saved as usual.</summary>
-        [Fact]
-        public async Task EventThatRoundTrips_IsSaved()
+        /// <summary>An event that round-trips cleanly is valid, and saved with its changes.</summary>
+        [Fact(DisplayName = "An event that round-trips is valid and saved")]
+        public async Task EventThatRoundTripsIsSaved()
         {
-            var (aggregates, rows) = await CommitAsync(new OutboxTestEvent("fine"), verifyRoundTrip: true);
+            Assert.True(CreateOutbox().Validate(new OutboxTestEvent("fine")).IsValid);
 
-            Assert.Equal(1, aggregates);
-            Assert.Equal(1, rows);
+            await CommitAsync(new OutboxTestEvent("fine"));
+
+            Assert.Equal((1, 1), await CountAsync());
         }
 
         /// <summary>
-        /// A value lost when read back (here, a property with a private setter) fails the commit,
-        /// naming the property's path but not its value.
+        /// A value lost when read back (a property with a private setter) makes the event invalid:
+        /// the commit throws, naming the property's path but not its value, and nothing is saved.
         /// </summary>
-        [Fact]
-        public async Task EventLosingAValue_FailsTheCommit_AndSavesNothing()
+        [Fact(DisplayName = "An event losing a value fails the commit, names the path, never the value, and saves nothing")]
+        public async Task EventLosingAValueFailsTheCommit()
         {
-            var exception = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => CommitAsync(LossyEvent.With(Secret), verifyRoundTrip: true));
+            var validation = CreateOutbox().Validate(LossyEvent.With(Secret));
+            var exception = await Assert.ThrowsAsync<InvalidIntegrationEventException>(() => CommitAsync(LossyEvent.With(Secret)));
 
+            Assert.False(validation.IsValid);
+            Assert.Equal(["$.Secret"], validation.Paths);
+            Assert.Null(validation.Payload);
             Assert.Contains(nameof(LossyEvent), exception.Message, StringComparison.Ordinal);
             Assert.Contains("$.Secret", exception.Message, StringComparison.Ordinal);
-            Assert.DoesNotContain(Secret, exception.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain(Secret, exception.ToString(), StringComparison.Ordinal);
+            Assert.Equal(Secret, ((LossyEvent)exception.IntegrationEvent).Secret);
             Assert.Equal((0, 0), await CountAsync());
         }
 
-        /// <summary>An event that cannot be read back at all (an abstract-typed property) fails the commit.</summary>
-        [Fact]
-        public async Task EventThatCannotBeReadBack_FailsTheCommit_AndSavesNothing()
+        /// <summary>With the debug option, a failed validation carries the full payload.</summary>
+        [Fact(DisplayName = "IncludePayloadInValidationErrors puts the full payload in a failed validation")]
+        public void IncludePayloadPutsThePayloadInTheValidation()
         {
-            var exception = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => CommitAsync(new ShapeEvent(new Square { Sides = 4 }), verifyRoundTrip: true));
+            var validation = CreateOutbox(includePayload: true).Validate(LossyEvent.With(Secret));
 
-            Assert.Contains(nameof(ShapeEvent), exception.Message, StringComparison.Ordinal);
-            Assert.Contains("cannot be read back", exception.Message, StringComparison.Ordinal);
-            Assert.NotNull(exception.InnerException);
+            Assert.Contains(Secret, validation.Payload, StringComparison.Ordinal);
+        }
+
+        /// <summary>An event that cannot be read back at all (an abstract-typed property) is invalid.</summary>
+        [Fact(DisplayName = "An event that cannot be read back is invalid")]
+        public async Task EventThatCannotBeReadBackIsInvalid()
+        {
+            var validation = CreateOutbox().Validate(new ShapeEvent(new Square { Sides = 4 }));
+
+            Assert.False(validation.IsValid);
+            Assert.Contains("cannot be read back", validation.Reason, StringComparison.Ordinal);
+            _ = await Assert.ThrowsAsync<InvalidIntegrationEventException>(() => CommitAsync(new ShapeEvent(new Square { Sides = 4 })));
             Assert.Equal((0, 0), await CountAsync());
         }
 
         /// <summary>Directly published events are checked too, before anything is stored.</summary>
-        [Fact]
-        public async Task PublishMessageAsync_ChecksTheRoundTripToo()
+        [Fact(DisplayName = "PublishMessageAsync rejects an invalid event before storing it")]
+        public async Task PublishMessageAsyncRejectsAnInvalidEvent()
         {
-            var outbox = CreateOutbox(verifyRoundTrip: true);
+            _ = await Assert.ThrowsAsync<InvalidIntegrationEventException>(
+                () => CreateOutbox().PublishMessageAsync(LossyEvent.With(Secret), CancellationToken.None).AsTask());
 
-            _ = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => outbox.PublishMessageAsync(LossyEvent.With(Secret), CancellationToken.None).AsTask());
-
-            await using var context = await provider.GetRequiredService<IDbContextFactory<OutboxTestDbContext>>().CreateDbContextAsync();
-            Assert.Empty(await context.Outbox.ToListAsync());
+            Assert.Equal((0, 0), await CountAsync());
         }
 
-        /// <summary>With the check turned off, a lossy event is saved as is.</summary>
-        [Fact]
-        public async Task WithVerificationOff_ALossyEventIsSaved()
-        {
-            var (aggregates, rows) = await CommitAsync(LossyEvent.With(Secret), verifyRoundTrip: false);
-
-            Assert.Equal(1, aggregates);
-            Assert.Equal(1, rows);
-        }
-
-        /// <summary>The check is on by default.</summary>
-        [Fact]
-        public void VerifyRoundTrip_IsOnByDefault() => Assert.True(new SqlServerOutboxOptions().VerifyRoundTrip);
-
-        private SqlServerOutbox<OutboxTestDbContext> CreateOutbox(bool verifyRoundTrip)
+        private SqlServerOutbox<OutboxTestDbContext> CreateOutbox(bool includePayload = false)
             => new(
                 provider.GetRequiredService<IServiceScopeFactory>(),
-                new SqlServerOutboxOptions { VerifyRoundTrip = verifyRoundTrip },
+                new SqlServerOutboxOptions { IncludePayloadInValidationErrors = includePayload },
                 new RecordingErrorQueue(),
                 NullLogger<SqlServerOutbox<OutboxTestDbContext>>.Instance);
 
-        private async Task<(int Aggregates, int Rows)> CommitAsync(IIntegrationEvent integrationEvent, bool verifyRoundTrip)
+        private async Task CommitAsync(IIntegrationEvent integrationEvent)
         {
-            var outbox = CreateOutbox(verifyRoundTrip);
-
-            await using (var unitOfWork = new UnitOfWork<OutboxTestDbContext>(
+            await using var unitOfWork = new UnitOfWork<OutboxTestDbContext>(
                 provider.GetRequiredService<IDbContextFactory<OutboxTestDbContext>>(),
-                outbox,
-                provider.GetRequiredService<INotificationPublisher>()))
-            {
-                var aggregate = new OutboxTestAggregate();
-                aggregate.Raise(integrationEvent);
-                _ = unitOfWork.Context.Aggregates.Add(aggregate);
-                await unitOfWork.CommitAsync();
-            }
+                CreateOutbox(),
+                provider.GetRequiredService<INotificationPublisher>());
 
-            return await CountAsync();
+            var aggregate = new OutboxTestAggregate();
+            aggregate.Raise(integrationEvent);
+            _ = unitOfWork.Context.Aggregates.Add(aggregate);
+            await unitOfWork.CommitAsync();
         }
 
         private async Task<(int Aggregates, int Rows)> CountAsync()

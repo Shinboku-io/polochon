@@ -168,12 +168,34 @@ namespace Polochon.Modules
         internal void AddConfigurator(Action<IServiceCollection, ModuleBase> configure) => externalConfigurators.Add(configure);
 
         /// <inheritdoc/>
+        /// <remarks>
+        /// Runs every <see cref="IModuleStartupCheck"/> registered in the module's container once it
+        /// is built, so a misconfigured module fails here - at the host's startup - rather than on
+        /// its first message.
+        /// </remarks>
+        /// <exception cref="InvalidOperationException">A startup check failed.</exception>
         public async Task InitializeAsync(IModuleConfiguration? configuration = null)
         {
             ConfigureAdditionalServices(serviceCollection);
             ApplyExternalConfigurators();
             serviceProvider = serviceCollection.BuildServiceProvider();
+            RunStartupChecks(serviceProvider);
             await OnInitializedAsync().ConfigureAwait(false);
+        }
+
+        private void RunStartupChecks(IServiceProvider services)
+        {
+            foreach (var check in services.GetServices<IModuleStartupCheck>())
+            {
+                try
+                {
+                    check.Check(services);
+                }
+                catch (Exception ex)
+                {
+                    throw new InvalidOperationException($"Module '{Name}' is misconfigured: {ex.Message}", ex);
+                }
+            }
         }
 
         private void ApplyExternalConfigurators()

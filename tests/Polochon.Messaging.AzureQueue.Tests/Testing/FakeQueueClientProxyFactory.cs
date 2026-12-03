@@ -12,8 +12,14 @@ namespace Polochon.Messaging.AzureQueue.Tests.Testing
     internal sealed class FakeQueueClientProxyFactory : IQueueClientProxyFactory
     {
         private readonly ConcurrentDictionary<string, FakeQueueClientProxy> proxies = new();
+        private readonly TimeProvider? time;
 
-        public FakeQueueClientProxy GetProxy(string queueName) => proxies.GetOrAdd(queueName, static _ => new FakeQueueClientProxy());
+        public FakeQueueClientProxyFactory(TimeProvider? time = null)
+        {
+            this.time = time;
+        }
+
+        public FakeQueueClientProxy GetProxy(string queueName) => proxies.GetOrAdd(queueName, _ => new FakeQueueClientProxy(time));
 
         IQueueClientProxy IQueueClientProxyFactory.GetProxy(string queueEndpoint, string queueName) => GetProxy(queueName);
     }

@@ -1,0 +1,159 @@
+using System.Text.Json;
+using Microsoft.Extensions.Logging;
+using Polochon.Abstractions.Domain;
+using Polochon.Abstractions.Messaging;
+using Polochon.Messaging.AzureQueue.Proxy;
+
+namespace Polochon.Messaging.AzureQueue
+{
+    /// <summary>
+    /// Azure Storage Queue-backed <see cref="IErrorQueue"/>: each invalid or abandoned message is
+    /// written to <see cref="PersistentInboxOptions.ErrorQueueName"/> as an
+    /// <see cref="ErrorMessageEnvelope"/> (content, reason, origin). Registered by
+    /// <c>WithAzureQueueInbox</c>; a write that fails throws, so the message stays where it was.
+    /// </summary>
+    /// <remarks>
+    /// Its monitor is limited by what Azure Storage Queues offer
+    /// (<see cref="QueueMonitorCapabilities.None"/>): an approximate count, the first visible
+    /// messages only, and deleting a message only while it is visible.
+    /// </remarks>
+    public sealed class AzureQueueErrorQueue : IErrorQueue, IErrorQueueMonitor
+    {
+        private readonly IQueueClientProxyFactory queueClientProxy;
+        private readonly PersistentInboxOptions options;
+        private readonly ILogger<AzureQueueErrorQueue> logger;
+        private readonly JsonSerializerOptions jsonOptions = AzureQueueMonitoring.CreateJsonOptions();
+
+        /// <summary>
+        /// Initializes a new instance of the <see cref="AzureQueueErrorQueue"/> class.
+        /// </summary>
+        /// <param name="queueClientProxy">Creates the proxy used to talk to the error queue.</param>
+        /// <param name="options">The queue endpoint and the error queue's name.</param>
+        /// <param name="logger">Logger, resolved through the standard Microsoft.Extensions.Logging pipeline.</param>
+        /// <exception cref="ArgumentNullException">An argument is <c>null</c>.</exception>
+        public AzureQueueErrorQueue(IQueueClientProxyFactory queueClientProxy, PersistentInboxOptions options, ILogger<AzureQueueErrorQueue> logger)
+        {
+            ArgumentNullException.ThrowIfNull(queueClientProxy);
+            ArgumentNullException.ThrowIfNull(options);
+            ArgumentNullException.ThrowIfNull(logger);
+
+            this.queueClientProxy = queueClientProxy;
+            this.options = options;
+            this.logger = logger;
+        }
+
+        /// <inheritdoc/>
+        public QueueMonitorCapabilities Capabilities => QueueMonitorCapabilities.None;
+
+        private IQueueClientProxy Queue => queueClientProxy.GetProxy(options.QueueEndpoint, options.ErrorQueueName);
+
+        /// <inheritdoc/>
+        /// <exception cref="Exception">The error queue could not be written to.</exception>
+        public async ValueTask PublishFailedMessageAsync(IIntegrationEvent message, Exception exception, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(message);
+            ArgumentNullException.ThrowIfNull(exception);
+
+            var type = message.GetType();
+            await SendAsync(
+                new ErrorMessageEnvelope
+                {
+                    MessageType = JsonRoundTrip.TypeName(type),
+                    Payload = JsonSerializer.Serialize(message, type, jsonOptions),
+                    Error = exception.ToString(),
+                    SourceMessageId = message.Id.ToString(),
+                },
+                cancellationToken);
+        }
+
+        /// <inheritdoc/>
+        /// <exception cref="Exception">The error queue could not be written to.</exception>
+        public async ValueTask PublishUnreadableMessageAsync(UnreadableMessage message, Exception exception, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(message);
+            ArgumentNullException.ThrowIfNull(exception);
+
+            await SendAsync(
+                new ErrorMessageEnvelope
+                {
+                    MessageType = message.MessageType,
+                    Payload = message.Content,
+                    Error = exception.ToString(),
+                    SourceQueue = message.Source,
+                    SourceMessageId = message.MessageId,
+                    DequeueCount = message.Attempt,
+                },
+                cancellationToken);
+        }
+
+        /// <inheritdoc/>
+        /// <remarks>Approximate: Azure Storage Queues only give an approximate count.</remarks>
+        public ValueTask<long> CountAsync(CancellationToken cancellationToken) => AzureQueueMonitoring.CountAsync(Queue, cancellationToken);
+
+        /// <inheritdoc/>
+        /// <remarks>Only the first visible messages (at most 32): Azure Storage Queues cannot page further.</remarks>
+        public async ValueTask<MessagePage> PeekAsync(string? cursor, int pageSize, CancellationToken cancellationToken)
+        {
+            var peeked = await AzureQueueMonitoring.PeekAsync(Queue, cursor, pageSize, cancellationToken);
+            var messages = peeked.Select(x =>
+            {
+                var envelope = TryRead(x.Body.ToString());
+                return new MonitoredMessage(
+                    x.MessageId,
+                    envelope?.MessageType ?? "unknown",
+                    envelope?.Payload ?? x.Body.ToString(),
+                    (int)Math.Clamp(envelope?.DequeueCount ?? 1, 1, int.MaxValue),
+                    x.InsertedOn ?? envelope?.FailedAt ?? DateTimeOffset.MinValue,
+                    VisibleAt: null,
+                    envelope?.Error,
+                    Destinations: null);
+            }).ToList();
+
+            return new MessagePage(messages, NextCursor: null);
+        }
+
+        /// <inheritdoc/>
+        /// <remarks>Only a message among the first visible ones can be deleted; otherwise this returns <c>false</c>.</remarks>
+        public async ValueTask<bool> DeleteAsync(string messageId, CancellationToken cancellationToken)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
+
+            var queue = Queue;
+            if (await AzureQueueMonitoring.TryTakeAsync(queue, messageId, cancellationToken) is not { } message)
+            {
+                return false;
+            }
+
+            _ = await queue.DeleteMessageAsync(message.MessageId, message.PopReceipt, cancellationToken);
+            return true;
+        }
+
+        private async Task SendAsync(ErrorMessageEnvelope envelope, CancellationToken cancellationToken)
+        {
+            var text = JsonSerializer.Serialize(envelope, jsonOptions);
+            try
+            {
+                _ = await Queue.SendMessageAsync(text, cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Error queue {ErrorQueueName} failed for message type {MessageType}: the message stays where it is", options.ErrorQueueName, envelope.MessageType);
+                throw;
+            }
+
+            logger.LogError("Message {MessageType} moved to error queue {ErrorQueueName}: {Error}", envelope.MessageType, options.ErrorQueueName, envelope.Error);
+        }
+
+        private ErrorMessageEnvelope? TryRead(string body)
+        {
+            try
+            {
+                return JsonSerializer.Deserialize<ErrorMessageEnvelope>(body, jsonOptions);
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+        }
+    }
+}

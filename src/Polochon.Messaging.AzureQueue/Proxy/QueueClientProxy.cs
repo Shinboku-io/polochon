@@ -104,6 +104,34 @@ namespace Polochon.Messaging.AzureQueue.Proxy
         }
 
         /// <summary>
+        /// Changes how long a received message stays invisible, without changing its content.
+        /// </summary>
+        /// <param name="messageId">The ID of the message to update.</param>
+        /// <param name="popReceipt">The message's current pop receipt.</param>
+        /// <param name="visibilityTimeout">How long from now the message stays invisible.</param>
+        /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
+        /// <returns>A task representing the asynchronous operation, with the message's new pop receipt.</returns>
+        public Task<Response<UpdateReceipt>> UpdateMessageVisibilityAsync(
+            string messageId,
+            string popReceipt,
+            TimeSpan visibilityTimeout,
+            CancellationToken cancellationToken = default)
+        {
+            // A null message keeps the message's content: only its visibility changes.
+            return client.UpdateMessageAsync(messageId, popReceipt, (BinaryData?)null, visibilityTimeout, cancellationToken);
+        }
+
+        /// <summary>
+        /// Gets the queue's properties, including its approximate message count.
+        /// </summary>
+        /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
+        /// <returns>A task representing the asynchronous operation, with the queue's properties.</returns>
+        public Task<Response<QueueProperties>> GetPropertiesAsync(CancellationToken cancellationToken = default)
+        {
+            return client.GetPropertiesAsync(cancellationToken);
+        }
+
+        /// <summary>
         /// Clears all messages from the queue.
         /// </summary>
         /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>

@@ -19,9 +19,10 @@ namespace Polochon.Messaging.AzureQueue
     {
         /// <summary>
         /// Swaps this module's default in-memory <see cref="IInbox"/> and <see cref="IErrorQueue"/>
-        /// for a single <see cref="AzureQueueInbox"/> backing both - so a message that fails
-        /// processing (routed through <see cref="IErrorQueue"/>) and a message this inbox could
-        /// not even read both end up in the same Azure error queue. Queues a callback (via
+        /// for an <see cref="AzureQueueInbox"/> and an <see cref="AzureQueueErrorQueue"/> (the
+        /// <see cref="PersistentInboxOptions.ErrorQueueName"/> queue). The inbox dead-letters through
+        /// the module's error queue: register another one afterwards (e.g. a SQL Server one) to
+        /// replace the Azure one. Queues a callback (via
         /// <see cref="IModularModuleBuilder{TModule}.ConfigureModule"/>) that runs after the
         /// module's own default registration, so it always wins.
         /// </summary>
@@ -29,7 +30,7 @@ namespace Polochon.Messaging.AzureQueue
         /// <param name="builder">The module builder to configure.</param>
         /// <param name="options">Connects this module's inbox and error queue to a specific Azure Storage Queue account.</param>
         /// <exception cref="ArgumentNullException"><paramref name="builder"/> or <paramref name="options"/> is <c>null</c>.</exception>
-        /// <exception cref="ArgumentOutOfRangeException"><see cref="PersistentInboxOptions.MaxDequeueCount"/> is less than 1.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="options"/> is invalid - see <see cref="PersistentInboxOptions"/>.</exception>
         public static IModularModuleBuilder<TModule> WithAzureQueueInbox<TModule>(
             this IModularModuleBuilder<TModule> builder,
             PersistentInboxOptions options)
@@ -39,7 +40,7 @@ namespace Polochon.Messaging.AzureQueue
             ArgumentNullException.ThrowIfNull(options);
 
             // Fail at registration, not when the module first resolves its inbox.
-            ArgumentOutOfRangeException.ThrowIfLessThan(options.MaxDequeueCount, 1, nameof(options));
+            options.Validate();
 
             return builder.ConfigureModule((services, _, _) =>
             {
@@ -48,12 +49,21 @@ namespace Polochon.Messaging.AzureQueue
                 services.RemoveAll<IInbox>();
                 services.RemoveAll<IErrorQueue>();
 
+                services.AddSingleton(sp => new AzureQueueErrorQueue(
+                    sp.GetRequiredService<IQueueClientProxyFactory>(),
+                    options,
+                    sp.GetRequiredService<ILogger<AzureQueueErrorQueue>>()));
+                services.AddSingleton<IErrorQueue>(sp => sp.GetRequiredService<AzureQueueErrorQueue>());
+
+                // The inbox dead-letters through whichever error queue the module ends up with
+                // (e.g. a SQL Server one registered after this).
                 services.AddSingleton(sp => new AzureQueueInbox(
                     sp.GetRequiredService<IQueueClientProxyFactory>(),
                     options,
-                    sp.GetRequiredService<ILogger<AzureQueueInbox>>()));
+                    sp.GetRequiredService<IErrorQueue>(),
+                    sp.GetRequiredService<ILogger<AzureQueueInbox>>(),
+                    sp.GetService<TimeProvider>()));
                 services.AddSingleton<IInbox>(sp => sp.GetRequiredService<AzureQueueInbox>());
-                services.AddSingleton<IErrorQueue>(sp => sp.GetRequiredService<AzureQueueInbox>());
             });
         }
     }

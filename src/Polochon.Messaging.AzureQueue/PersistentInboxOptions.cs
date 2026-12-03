@@ -18,25 +18,59 @@ namespace Polochon.Messaging.AzureQueue
         public required string InboxQueueName { get; set; }
 
         /// <summary>
-        /// The name of this module's error queue - where a message ends up if it could not be
-        /// read (see <see cref="AzureQueueInbox.ReadAllMessagesAsync"/>) or, once read, failed
-        /// processing (see <see cref="IErrorQueue"/>).
+        /// The name of this module's error queue (see <see cref="AzureQueueErrorQueue"/>), registered
+        /// as the module's <see cref="IErrorQueue"/> by <c>WithAzureQueueInbox</c>: where an invalid
+        /// or abandoned message ends up.
         /// </summary>
         public string ErrorQueueName { get; set; } = "error-queue";
 
         /// <summary>
-        /// How many times a message may be received from the inbox queue before it is rejected as
-        /// poison: once its dequeue count exceeds this, it is moved to the error queue without
-        /// being processed again. Defaults to 5; must be at least 1.
+        /// How long a received message stays invisible to other readers. Renewed every half of it
+        /// while the message is being handled, so handling may take longer; it only bounds how
+        /// long a message waits after the process handling it stopped, or after a failure, before
+        /// it is received again. Between 1 second and 7 days. Defaults to 1 minute.
         /// </summary>
-        /// <remarks>
-        /// A message is only received again when an earlier attempt did not complete - the process
-        /// stopped or crashed while handling it, or handling took longer than the visibility timeout.
-        /// Without this limit, a message that crashes the process every time would be retried
-        /// forever. A handler that throws does not count: that failure already routes the message to
-        /// the error queue on the first attempt. Messages received in the same batch as a crashing
-        /// one are received again too, so keep some headroom above 1.
-        /// </remarks>
-        public int MaxDequeueCount { get; set; } = 5;
+        public TimeSpan VisibilityTimeout { get; set; } = TimeSpan.FromMinutes(1);
+
+        /// <summary>
+        /// How long a message whose handling failed stays invisible before it is received again
+        /// (<c>InboxMessage.RetryLaterAsync</c>). Between 1 second and 7 days. Defaults to 30 minutes.
+        /// </summary>
+        public TimeSpan RetryDelay { get; set; } = TimeSpan.FromMinutes(30);
+
+        /// <summary>
+        /// Whether a failed validation (<see cref="AzureQueueInbox.Validate"/>) carries the event's
+        /// full JSON. For debugging only: it may hold personal data. Defaults to <c>false</c>.
+        /// </summary>
+        public bool IncludePayloadInValidationErrors { get; set; }
+
+        /// <summary>
+        /// The dequeue count above which receiving a message logs a warning: it has been received
+        /// that many times without being handled, which points to a bug or an unavailable
+        /// dependency. The message is never removed for it. Defaults to 5; must be at least 1.
+        /// </summary>
+        public int DequeueCountWarningThreshold { get; set; } = 5;
+
+        /// <summary>
+        /// Replaced by <see cref="DequeueCountWarningThreshold"/>, which it reads and writes. A valid
+        /// message is no longer rejected as poison however often it is received.
+        /// </summary>
+        [Obsolete("A valid message is no longer rejected after a number of receptions: it stays in the inbox and is retried. This now only sets DequeueCountWarningThreshold, the dequeue count above which a warning is logged: set that instead.")]
+        public int MaxDequeueCount
+        {
+            get => DequeueCountWarningThreshold;
+            set => DequeueCountWarningThreshold = value;
+        }
+
+        /// <summary>Throws if any setting is out of range.</summary>
+        /// <exception cref="ArgumentOutOfRangeException">A setting is out of range.</exception>
+        internal void Validate()
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(DequeueCountWarningThreshold, 1, nameof(DequeueCountWarningThreshold));
+            ArgumentOutOfRangeException.ThrowIfLessThan(VisibilityTimeout, TimeSpan.FromSeconds(1), nameof(VisibilityTimeout));
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(VisibilityTimeout, TimeSpan.FromDays(7), nameof(VisibilityTimeout));
+            ArgumentOutOfRangeException.ThrowIfLessThan(RetryDelay, TimeSpan.FromSeconds(1), nameof(RetryDelay));
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(RetryDelay, TimeSpan.FromDays(7), nameof(RetryDelay));
+        }
     }
 }

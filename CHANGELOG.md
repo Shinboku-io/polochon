@@ -59,10 +59,25 @@ invalid), and every queue can be monitored. A message is never dropped silently.
   - `SqlServerErrorQueue<TContext>`, `modelBuilder.AddPolochonErrorQueue()` and
     `WithSqlServerErrorQueue<TModule, TContext>()`: a durable error queue in the module's database,
     with its monitor (`IErrorQueueMonitor`);
-  - `JsonRoundTrip` moves to `Polochon.Messaging` (public), shared by persistent queues;
+  - `JsonRoundTrip` moves to `Polochon.Abstractions.Messaging` (public), shared by persistent queues;
   - `WithSqlServerOutbox` and `WithSqlServerErrorQueue` check at module startup that the context
     can be created and maps their table: a missing mapping fails the host's startup, not the first
     message.
+- `Polochon.Messaging.AzureQueue`:
+  - `AzureQueueInbox.Validate` (JSON round trip with the inbox's kebab-case settings, optional
+    payload in failures through `PersistentInboxOptions.IncludePayloadInValidationErrors`);
+  - messages received one at a time, kept invisible while handled by renewing their visibility
+    (`PersistentInboxOptions.VisibilityTimeout`, 1 minute), and settled explicitly: deleted once
+    handled, written to the module's error queue then deleted when invalid (kept if that write
+    fails), hidden for `PersistentInboxOptions.RetryDelay` (30 minutes) when handling failed. A
+    message of an unknown type is left in the queue; only an unreadable one is dead-lettered;
+  - `AzureQueueErrorQueue`: the Azure error queue, now a class of its own, registered as the
+    module's `IErrorQueue` by `WithAzureQueueInbox` (a later `WithSqlServerErrorQueue` replaces it);
+  - degraded monitors (`QueueMonitorCapabilities.None`) for both: approximate count, first visible
+    messages only, abandon or delete only while visible;
+  - `IQueueClientProxy.UpdateMessageVisibilityAsync` and `GetPropertiesAsync`;
+    `ErrorMessageEnvelope.SourceQueue`, `SourceMessageId` and `DequeueCount`;
+  - `PersistentInboxOptions.DequeueCountWarningThreshold` (5): a warning above it, never a rejection.
 - `IModuleStartupCheck`: checks registered in a module's container run once it is built
   (`ModuleBase.InitializeAsync`); a failing one fails the initialization, naming the module.
 - `modelConfigurationBuilder.AddPolochonConventions()` (in `ConfigureConventions`): ignores the
@@ -76,6 +91,11 @@ invalid), and every queue can be monitored. A message is never dropped silently.
   and `VerifyRoundTrip` are removed: a valid message is never dead-lettered, and validation always
   runs (through the unit of work, or in `PublishMessageAsync`, which now throws
   `InvalidIntegrationEventException`).
+- **Breaking (`Polochon.Messaging.AzureQueue`):** `AzureQueueInbox` no longer implements
+  `IErrorQueue` (see `AzureQueueErrorQueue`), and takes the module's `IErrorQueue` in its
+  constructor. `IQueueClientProxy` has two new members, for custom implementations. A message is no
+  longer rejected after `MaxDequeueCount` receptions: that option is obsolete and only sets
+  `DequeueCountWarningThreshold`.
 - **Breaking:** `IOutboxReader.AbandonAsync` is replaced by `RetryLaterAsync`; `IOutboxWriter`,
   `IInboxWriter` and `IInboxReader` have new members (`Validate`, `ReceiveMessagesAsync`), and
   `IErrorQueue` has `PublishUnreadableMessageAsync`. Custom implementations must add them.

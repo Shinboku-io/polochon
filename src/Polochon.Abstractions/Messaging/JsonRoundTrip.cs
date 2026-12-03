@@ -1,8 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
-using Polochon.Abstractions.Messaging;
 
-namespace Polochon.Messaging
+namespace Polochon.Abstractions.Messaging
 {
     /// <summary>
     /// Checks that a message comes back unchanged after a round trip through JSON: its type name

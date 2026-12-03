@@ -1,7 +1,10 @@
 <Project>
   <PropertyGroup>
-    <!-- Target Framework -->
-    <TargetFramework>net10.0</TargetFramework>
+    <!--
+      Target frameworks: every package ships a build for each supported .NET major, and the tests run on each.
+      Packages tied to a .NET major get one version per framework (see Directory.Packages.props).
+    -->
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     
     <!-- Common build properties -->
     <ImplicitUsings>enable</ImplicitUsings>

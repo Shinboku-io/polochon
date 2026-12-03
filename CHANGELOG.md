@@ -6,12 +6,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.8.0] - Unreleased
+## [0.7.1] - Unreleased
 
-Minor release with breaking changes (pre-1.0): a simpler message lifecycle. Every message is
-validated before it is stored, settled explicitly (completed, retried later, or dead-lettered when
-invalid), and every queue can be monitored. A message is never dropped silently. Released by tagging
-`v0.8.0` once the persistent providers follow.
+Fix release, with breaking changes (pre-1.0): a simpler message lifecycle, so that a valid message is
+never erased nor dead-lettered. Every message is validated before it is stored, settled explicitly
+(completed, retried later, or dead-lettered only when invalid), and every queue can be monitored.
+A message is never dropped silently. Released by tagging `v0.7.1`.
 
 ### Added
 

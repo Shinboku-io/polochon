@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Polochon.Abstractions.CQRS;
 using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
@@ -23,6 +25,7 @@ namespace Polochon.Persistence
         private readonly IOutboxWriter outbox;
         private readonly ITransactionalOutboxWriter? transactionalOutbox;
         private readonly INotificationPublisher notificationPublisher;
+        private readonly ILogger? logger;
         private readonly List<IIntegrationEvent> pendingIntegrationEvents = [];
         private bool addedToTransactionalOutbox;
         private bool disposed;
@@ -39,10 +42,12 @@ namespace Polochon.Persistence
         /// changes are saved.
         /// </param>
         /// <param name="notificationPublisher">Where domain events are dispatched.</param>
+        /// <param name="logger">Records the integration events the outbox cannot store (see <see cref="IOutboxWriter.Validate"/>); optional.</param>
         public UnitOfWork(
             IDbContextFactory<TContext> contextFactory,
             IOutboxWriter outbox,
-            INotificationPublisher notificationPublisher)
+            INotificationPublisher notificationPublisher,
+            ILogger<UnitOfWork<TContext>>? logger = null)
         {
             ArgumentNullException.ThrowIfNull(contextFactory);
 
@@ -51,6 +56,7 @@ namespace Polochon.Persistence
             this.outbox = outbox;
             transactionalOutbox = outbox as ITransactionalOutboxWriter;
             this.notificationPublisher = notificationPublisher;
+            this.logger = logger;
         }
 
         /// <summary>
@@ -122,6 +128,9 @@ namespace Polochon.Persistence
             // Collected last so integration events raised by cascading domain event handlers
             // above are captured too. Not published yet - only once the transaction commits.
             CollectIntegrationEvents();
+
+            // Before anything is saved: an event the outbox cannot store fails the whole commit.
+            ValidateIntegrationEvents();
 
             // A transactional outbox saves them with the changes instead: SaveChanges then
             // commits both or neither, with no window where one is saved without the other.
@@ -197,6 +206,51 @@ namespace Polochon.Persistence
                 .SelectMany(x => x.Entity.IntegrationEvents));
 
             integrationEntities.ForEach(entity => entity.Entity.ClearIntegrationEvents());
+        }
+
+        /// <summary>
+        /// Checks every collected integration event against the outbox. For each one it cannot
+        /// store, records the type and the JSON paths that change - never the values, unless the
+        /// outbox was configured to include the payload - in the logs and on the current activity.
+        /// Then throws for the first one, so nothing is saved.
+        /// </summary>
+        /// <exception cref="InvalidIntegrationEventException">The outbox cannot store an event.</exception>
+        private void ValidateIntegrationEvents()
+        {
+            InvalidIntegrationEventException? first = null;
+            foreach (var integrationEvent in pendingIntegrationEvents)
+            {
+                var validation = outbox.Validate(integrationEvent);
+                if (validation.IsValid)
+                {
+                    continue;
+                }
+
+                var type = integrationEvent.GetType().FullName;
+                logger?.LogError(
+                    "Integration event {MessageType} cannot be stored by the outbox: {Reason} (paths: {Paths}). Payload: {Payload}. The commit is cancelled.",
+                    type,
+                    validation.Reason,
+                    validation.Paths,
+                    validation.Payload ?? "(not included)");
+
+                _ = Activity.Current?.AddEvent(new ActivityEvent(
+                    "polochon.outbox.invalid_event",
+                    tags: new ActivityTagsCollection
+                    {
+                        ["polochon.message.type"] = type,
+                        ["polochon.validation.reason"] = validation.Reason,
+                        ["polochon.validation.paths"] = string.Join(", ", validation.Paths),
+                    }));
+
+                first ??= new InvalidIntegrationEventException(integrationEvent, validation);
+            }
+
+            if (first is not null)
+            {
+                pendingIntegrationEvents.Clear();
+                throw first;
+            }
         }
 
         private async Task PublishIntegrationEventsAsync(CancellationToken cancellationToken)

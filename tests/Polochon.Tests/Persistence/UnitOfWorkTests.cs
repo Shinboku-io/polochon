@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Polochon.Abstractions.CQRS;
+using Polochon.Abstractions.Messaging;
 using Polochon.Mediation;
 using Polochon.Persistence;
 using Polochon.Tests.Domain;
@@ -112,6 +113,40 @@ namespace Polochon.Tests.Persistence
             await unitOfWork.CommitAsync();
 
             Assert.Same(integrationEvent, Assert.Single(outbox.Published));
+        }
+
+        /// <summary>
+        /// An integration event the outbox cannot store fails the commit before anything is saved:
+        /// neither the event nor the changes that raised it are kept, and the exception carries the
+        /// event and the changed paths - not its values.
+        /// </summary>
+        [Fact(DisplayName = "CommitAsync with an event the outbox cannot store throws and saves nothing")]
+        public async Task CommitAsyncWithInvalidEventThrowsAndSavesNothing()
+        {
+            var services = new ServiceCollection();
+            services.AddDispatcher(Type.EmptyTypes);
+            var provider = services.BuildServiceProvider();
+            var publisher = provider.GetRequiredService<INotificationPublisher>();
+            var outbox = new RecordingOutbox();
+            var databaseName = nameof(CommitAsyncWithInvalidEventThrowsAndSavesNothing);
+
+            await using var unitOfWork = new UnitOfWork<UnitOfWorkTestDbContext>(
+                new FixedDbContextFactory<UnitOfWorkTestDbContext>(CreateContext(databaseName)), outbox, publisher);
+            var aggregate = new TestAggregate();
+            var invalid = new TestIntegrationEvent(RecordingOutbox.InvalidPayload);
+            aggregate.Raise(new TestIntegrationEvent("valid"));
+            aggregate.Raise(invalid);
+            unitOfWork.Context.Aggregates.Add(aggregate);
+
+            var exception = await Assert.ThrowsAsync<InvalidIntegrationEventException>(() => unitOfWork.CommitAsync());
+
+            Assert.Same(invalid, exception.IntegrationEvent);
+            Assert.Equal(["$.Payload"], exception.Validation.Paths);
+            Assert.Contains("$.Payload", exception.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain(RecordingOutbox.InvalidPayload, exception.ToString(), StringComparison.Ordinal);
+            Assert.Empty(outbox.Published);
+            await using var check = CreateContext(databaseName);
+            Assert.Empty(check.Aggregates);
         }
 
         /// <summary>Both event collections are cleared after a successful commit.</summary>

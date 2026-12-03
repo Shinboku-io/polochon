@@ -87,6 +87,9 @@ namespace Polochon.Tests.Persistence
     /// </summary>
     public sealed class RecordingOutbox : IOutbox
     {
+        /// <summary>The payload of the test events this outbox reports as invalid.</summary>
+        public const string InvalidPayload = "cannot-be-stored";
+
         /// <summary>The messages published so far, in publish order.</summary>
         public List<IIntegrationEvent> Published { get; } = [];
 
@@ -98,6 +101,12 @@ namespace Polochon.Tests.Persistence
         }
 
         /// <inheritdoc/>
+        public MessageValidation Validate(IIntegrationEvent message)
+            => message is TestIntegrationEvent { Payload: InvalidPayload }
+                ? MessageValidation.Invalid("A value changes after the round trip.", ["$.Payload"])
+                : MessageValidation.Valid;
+
+        /// <inheritdoc/>
         public IAsyncEnumerable<OutboxMessage> ReadPendingMessagesAsync(CancellationToken cancellationToken)
             => throw new NotSupportedException("Not used by UnitOfWork.");
 
@@ -106,7 +115,7 @@ namespace Polochon.Tests.Persistence
             => throw new NotSupportedException("Not used by UnitOfWork.");
 
         /// <inheritdoc/>
-        public ValueTask AbandonAsync(OutboxMessage message, Exception exception, CancellationToken cancellationToken)
+        public ValueTask RetryLaterAsync(OutboxMessage message, TimeSpan delay, IReadOnlyCollection<string> remainingDestinations, CancellationToken cancellationToken)
             => throw new NotSupportedException("Not used by UnitOfWork.");
     }
 
@@ -131,6 +140,9 @@ namespace Polochon.Tests.Persistence
 
         /// <inheritdoc/>
         public void NotifyCommitted() => Calls.Add("committed");
+
+        /// <inheritdoc/>
+        public MessageValidation Validate(IIntegrationEvent message) => MessageValidation.Valid;
 
         /// <inheritdoc/>
         public ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)

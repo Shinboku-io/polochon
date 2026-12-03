@@ -1,3 +1,6 @@
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
+using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 using Polochon.Messaging;
 using Polochon.Tests.Domain;
@@ -6,70 +9,223 @@ using Xunit;
 namespace Polochon.Tests.Messaging
 {
     /// <summary>
-    /// Tests for <see cref="MemoryOutbox"/>: a non-durable, in-memory relay for integration events
-    /// (see the remarks on <see cref="IOutbox"/>).
+    /// Tests for <see cref="MemoryOutbox"/>: read and lease, complete, retry later (end of queue,
+    /// after a delay, for the remaining destinations), and its monitor.
     /// </summary>
     public sealed class MemoryOutboxTests
     {
+        private readonly FakeTimeProvider time = new();
+        private readonly MemoryErrorQueue errorQueue = new(NullLogger<MemoryErrorQueue>.Instance);
+
         /// <summary>Reading an empty outbox yields nothing, and does not hang.</summary>
-        [Fact]
-        public async Task ReadPendingMessagesAsync_WhenEmpty_YieldsNothing()
+        [Fact(DisplayName = "Reading an empty outbox yields nothing")]
+        public async Task ReadingEmptyOutboxYieldsNothing()
+            => Assert.Empty(await ReadAndCompleteAsync(CreateOutbox()));
+
+        /// <summary>The in-memory outbox keeps the event itself: every event is valid for it.</summary>
+        [Fact(DisplayName = "Every event is valid for the in-memory outbox")]
+        public void EveryEventIsValid()
+            => Assert.True(CreateOutbox().Validate(new TestIntegrationEvent("anything")).IsValid);
+
+        /// <summary>A message is read as a first attempt not yet dispatched, then removed once completed.</summary>
+        [Fact(DisplayName = "A completed message is removed from the outbox")]
+        public async Task CompletedMessageIsRemoved()
         {
-            var outbox = new MemoryOutbox();
-
-            var read = await ReadAsync(outbox);
-
-            Assert.Empty(read);
-        }
-
-        /// <summary>A message is read once, wrapped as a first attempt with an id.</summary>
-        [Fact]
-        public async Task ReadPendingMessagesAsync_ReturnsPublishedMessage_AndRemovesIt()
-        {
-            var outbox = new MemoryOutbox();
+            var outbox = CreateOutbox();
             var message = new TestIntegrationEvent("payload");
-
             await outbox.PublishMessageAsync(message, CancellationToken.None);
 
-            var pending = Assert.Single(await ReadAsync(outbox));
+            var pending = Assert.Single(await ReadAndCompleteAsync(outbox));
+
             Assert.Same(message, pending.Message);
             Assert.Equal(1, pending.Attempt);
-            Assert.NotEqual(Guid.Empty, pending.MessageId);
-
-            Assert.Empty(await ReadAsync(outbox));
+            Assert.Null(pending.Destinations);
+            Assert.Empty(await ReadAndCompleteAsync(outbox));
+            Assert.Equal(0, await outbox.CountAsync(CancellationToken.None));
         }
 
-        /// <summary>Messages are read in the order they were published (FIFO), each with its own id.</summary>
-        [Fact]
-        public async Task ReadPendingMessagesAsync_ReturnsMessages_InPublishOrder()
+        /// <summary>Messages are read in publish order.</summary>
+        [Fact(DisplayName = "Messages are read in publish order")]
+        public async Task MessagesAreReadInPublishOrder()
         {
-            var outbox = new MemoryOutbox();
-            var first = new TestIntegrationEvent("first");
-            var second = new TestIntegrationEvent("second");
+            var outbox = CreateOutbox();
+            await outbox.PublishMessageAsync(new TestIntegrationEvent("first"), CancellationToken.None);
+            await outbox.PublishMessageAsync(new TestIntegrationEvent("second"), CancellationToken.None);
 
-            await outbox.PublishMessageAsync(first, CancellationToken.None);
-            await outbox.PublishMessageAsync(second, CancellationToken.None);
+            var read = await ReadAndCompleteAsync(outbox);
 
-            var read = await ReadAsync(outbox);
-
-            Assert.Equal([first, second], read.Select(x => x.Message));
+            Assert.Equal(["first", "second"], read.Select(Payload));
             Assert.NotEqual(read[0].MessageId, read[1].MessageId);
         }
 
-        /// <summary>The in-memory outbox does not retry: an abandoned message is dropped.</summary>
-        [Fact]
-        public async Task AbandonAsync_DropsTheMessage()
+        /// <summary>
+        /// A message retried later goes to the end of the queue, is not readable before its delay,
+        /// then comes back with the same id, its next attempt and its remaining destinations.
+        /// </summary>
+        [Fact(DisplayName = "A message retried later comes back after its delay, at the end of the queue, for its remaining destinations")]
+        public async Task RetriedMessageComesBackAfterItsDelay()
         {
-            var outbox = new MemoryOutbox();
-            await outbox.PublishMessageAsync(new TestIntegrationEvent("payload"), CancellationToken.None);
-            var pending = Assert.Single(await ReadAsync(outbox));
+            var outbox = CreateOutbox();
+            await outbox.PublishMessageAsync(new TestIntegrationEvent("retried"), CancellationToken.None);
+            await outbox.PublishMessageAsync(new TestIntegrationEvent("other"), CancellationToken.None);
 
-            await outbox.AbandonAsync(pending, new InvalidOperationException("delivery failed"), CancellationToken.None);
+            OutboxMessage? first = null;
+            await foreach (var pending in outbox.ReadPendingMessagesAsync(CancellationToken.None))
+            {
+                if (Payload(pending) == "retried")
+                {
+                    first = pending;
+                    await outbox.RetryLaterAsync(pending, TimeSpan.FromMinutes(5), ["billing"], CancellationToken.None);
+                }
+            }
 
-            Assert.Empty(await ReadAsync(outbox));
+            // "other" was neither completed nor retried: released, readable at once.
+            Assert.Equal(["other"], (await ReadAndCompleteAsync(outbox)).Select(Payload));
+            time.Advance(TimeSpan.FromMinutes(4));
+            Assert.Empty(await ReadAndCompleteAsync(outbox));
+
+            time.Advance(TimeSpan.FromMinutes(1));
+            var retried = Assert.Single(await ReadAndCompleteAsync(outbox));
+            Assert.Equal(first!.MessageId, retried.MessageId);
+            Assert.Equal(2, retried.Attempt);
+            Assert.Equal(["billing"], retried.Destinations);
         }
 
-        private static async Task<List<OutboxMessage>> ReadAsync(MemoryOutbox outbox)
+        /// <summary>A read only returns what was queued when it started: a message retried at once waits for the next read.</summary>
+        [Fact(DisplayName = "A message retried without delay is not read again in the same pass")]
+        public async Task RetriedMessageIsNotReadAgainInTheSamePass()
+        {
+            var outbox = CreateOutbox();
+            await outbox.PublishMessageAsync(new TestIntegrationEvent("again"), CancellationToken.None);
+
+            var reads = 0;
+            await foreach (var pending in outbox.ReadPendingMessagesAsync(CancellationToken.None))
+            {
+                reads++;
+                await outbox.RetryLaterAsync(pending, TimeSpan.Zero, ["billing"], CancellationToken.None);
+            }
+
+            Assert.Equal(1, reads);
+            Assert.Single(await ReadAndCompleteAsync(outbox));
+        }
+
+        /// <summary>A message that keeps failing is never dropped.</summary>
+        [Fact(DisplayName = "A message retried 20 times is still in the outbox")]
+        public async Task MessageRetriedManyTimesIsKept()
+        {
+            var outbox = CreateOutbox();
+            await outbox.PublishMessageAsync(new TestIntegrationEvent("stubborn"), CancellationToken.None);
+
+            for (var attempt = 1; attempt <= 20; attempt++)
+            {
+                await foreach (var pending in outbox.ReadPendingMessagesAsync(CancellationToken.None))
+                {
+                    Assert.Equal(attempt, pending.Attempt);
+                    await outbox.RetryLaterAsync(pending, TimeSpan.Zero, ["billing"], CancellationToken.None);
+                }
+            }
+
+            Assert.Equal(1, await outbox.CountAsync(CancellationToken.None));
+        }
+
+        /// <summary>The monitor sees every message in queue order, waiting ones included, page by page.</summary>
+        [Fact(DisplayName = "The outbox monitor pages through every message, waiting ones included")]
+        public async Task MonitorPagesThroughEveryMessage()
+        {
+            var outbox = CreateOutbox();
+            for (var i = 0; i < 5; i++)
+            {
+                await outbox.PublishMessageAsync(new TestIntegrationEvent($"m{i}"), CancellationToken.None);
+            }
+
+            await foreach (var pending in outbox.ReadPendingMessagesAsync(CancellationToken.None))
+            {
+                if (Payload(pending) == "m0")
+                {
+                    await outbox.RetryLaterAsync(pending, TimeSpan.FromMinutes(5), ["billing"], CancellationToken.None);
+                }
+            }
+
+            var first = await outbox.PeekAsync(null, 3, CancellationToken.None);
+            var second = await outbox.PeekAsync(first.NextCursor, 3, CancellationToken.None);
+
+            Assert.Equal(QueueMonitorCapabilities.All, outbox.Capabilities);
+            Assert.Equal(5, await outbox.CountAsync(CancellationToken.None));
+            Assert.Equal(3, first.Messages.Count);
+            Assert.NotNull(first.NextCursor);
+            Assert.Equal(2, second.Messages.Count);
+            Assert.Null(second.NextCursor);
+            var waiting = second.Messages[^1];
+            Assert.Contains("m0", waiting.Content, StringComparison.Ordinal);
+            Assert.Equal(time.GetUtcNow() + TimeSpan.FromMinutes(5), waiting.VisibleAt);
+            Assert.Equal(["billing"], waiting.Destinations);
+            Assert.Null(first.Messages[0].VisibleAt);
+        }
+
+        /// <summary>Abandoning from the monitor moves the message to the error queue, then removes it.</summary>
+        [Fact(DisplayName = "Abandoning a message moves it to the error queue, then removes it")]
+        public async Task AbandonMovesToErrorQueue()
+        {
+            var outbox = CreateOutbox();
+            await outbox.PublishMessageAsync(new TestIntegrationEvent("give-up"), CancellationToken.None);
+            var id = (await outbox.PeekAsync(null, 10, CancellationToken.None)).Messages[0].Id;
+
+            Assert.True(await outbox.AbandonAsync(id, "consumer retired", CancellationToken.None));
+            Assert.False(await outbox.AbandonAsync(id, "again", CancellationToken.None));
+
+            var failure = Assert.Single(errorQueue.Failures);
+            Assert.Equal("give-up", ((TestIntegrationEvent)failure.Message).Payload);
+            Assert.Contains("consumer retired", failure.Exception.Message, StringComparison.Ordinal);
+            Assert.Equal(0, await outbox.CountAsync(CancellationToken.None));
+        }
+
+        /// <summary>When the error queue fails, an abandoned message stays in the outbox.</summary>
+        [Fact(DisplayName = "Abandoning keeps the message when the error queue fails")]
+        public async Task AbandonKeepsMessageWhenErrorQueueFails()
+        {
+            var outbox = new MemoryOutbox(new FailingErrorQueue(), new MemoryMessagingOptions(), timeProvider: time);
+            await outbox.PublishMessageAsync(new TestIntegrationEvent("kept"), CancellationToken.None);
+            var id = (await outbox.PeekAsync(null, 10, CancellationToken.None)).Messages[0].Id;
+
+            _ = await Assert.ThrowsAsync<InvalidOperationException>(() => outbox.AbandonAsync(id, "x", CancellationToken.None).AsTask());
+
+            Assert.Equal(1, await outbox.CountAsync(CancellationToken.None));
+        }
+
+        /// <summary>The backlog and the retries are published on the module's meter.</summary>
+        [Fact(DisplayName = "The outbox backlog is published as gauges")]
+        public async Task BacklogIsPublishedAsGauges()
+        {
+            using var telemetry = new TestModuleTelemetry("outbox-gauges");
+            var outbox = new MemoryOutbox(errorQueue, new MemoryMessagingOptions(), telemetry, time);
+            await outbox.PublishMessageAsync(new TestIntegrationEvent("a"), CancellationToken.None);
+            await outbox.PublishMessageAsync(new TestIntegrationEvent("b"), CancellationToken.None);
+            await foreach (var pending in outbox.ReadPendingMessagesAsync(CancellationToken.None))
+            {
+                await outbox.RetryLaterAsync(pending, TimeSpan.FromMinutes(1), ["billing"], CancellationToken.None);
+            }
+
+            time.Advance(TimeSpan.FromSeconds(10));
+            var measurements = telemetry.Collect();
+
+            Assert.Equal(2, measurements[MemoryQueue<object>.PendingMetric]);
+            Assert.Equal(2, measurements[MemoryQueue<object>.WaitingMetric]);
+            Assert.Equal(1, measurements[MemoryQueue<object>.MaxAttemptMetric]);
+            Assert.Equal(10, measurements[MemoryQueue<object>.OldestAgeMetric]);
+        }
+
+        /// <summary>Settling a message read from another outbox is refused.</summary>
+        [Fact(DisplayName = "Settling a message not read from this outbox throws")]
+        public async Task SettlingForeignMessageThrows()
+        {
+            var foreign = new OutboxMessage(Guid.NewGuid(), new TestIntegrationEvent("x"), 1);
+
+            _ = await Assert.ThrowsAsync<ArgumentException>(() => CreateOutbox().CompleteAsync(foreign, CancellationToken.None).AsTask());
+        }
+
+        private static string Payload(OutboxMessage message) => ((TestIntegrationEvent)message.Message).Payload;
+
+        private static async Task<List<OutboxMessage>> ReadAndCompleteAsync(MemoryOutbox outbox)
         {
             var result = new List<OutboxMessage>();
             await foreach (var message in outbox.ReadPendingMessagesAsync(CancellationToken.None))
@@ -79,6 +235,18 @@ namespace Polochon.Tests.Messaging
             }
 
             return result;
+        }
+
+        private MemoryOutbox CreateOutbox() => new(errorQueue, new MemoryMessagingOptions(), timeProvider: time);
+
+        /// <summary>An error queue that is always down.</summary>
+        private sealed class FailingErrorQueue : IErrorQueue
+        {
+            public ValueTask PublishFailedMessageAsync(IIntegrationEvent message, Exception exception, CancellationToken cancellationToken)
+                => throw new InvalidOperationException("Error queue down.");
+
+            public ValueTask PublishUnreadableMessageAsync(UnreadableMessage message, Exception exception, CancellationToken cancellationToken)
+                => throw new InvalidOperationException("Error queue down.");
         }
     }
 }

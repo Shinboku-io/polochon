@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Polochon.Abstractions.CQRS;
 using Polochon.Abstractions.Messaging;
 using Polochon.Messaging;
@@ -52,9 +53,20 @@ namespace Polochon.Mediation
             _ = services.AddSingleton<IInboxReader>(sp => sp.GetRequiredService<IInbox>());
             _ = services.AddSingleton<InboxSignal>();
             _ = services.AddSingleton<IErrorQueue, MemoryErrorQueue>();
+            services.TryAddSingleton(new MemoryMessagingOptions());
+
+            // Monitors are the queues themselves: whichever provider replaced the default one must implement it.
+            _ = services.AddSingleton(sp => Monitor<IOutboxMonitor>(sp.GetRequiredService<IOutbox>()));
+            _ = services.AddSingleton(sp => Monitor<IInboxMonitor>(sp.GetRequiredService<IInbox>()));
+            _ = services.AddSingleton(sp => Monitor<IErrorQueueMonitor>(sp.GetRequiredService<IErrorQueue>()));
 
             return services;
         }
+
+        private static TMonitor Monitor<TMonitor>(object queue)
+            where TMonitor : class
+            => queue as TMonitor
+                ?? throw new InvalidOperationException($"{queue.GetType().Name} does not implement {typeof(TMonitor).Name}: this module's queue cannot be monitored.");
 
         private static DispatcherRegistry RegisterWrappersAndTypes(
             IServiceCollection services,

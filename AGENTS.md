@@ -169,6 +169,12 @@ This repository is part of a multi-repo workspace. Use workspace-level Taskfile.
 - **Revert on regression**: When editing existing test code, if tests that were previously passing begin to fail after the edit, immediately revert the changes or ask for guidance. Never leave tests in a failing state.
 - **No base types in DI constructors**: Do not put any base type or collection of base type (like `string` or `List<string>`) on constructors for types that are created by dependency injection.
 
+### Messaging Constraints
+
+- **Integration events are immutable records** (`record`, `init`-only properties): never mutate one after raising it. In-memory queues share the same instance between modules.
+- **Integration event handlers are idempotent**: delivery is at least once, and a message may be retried for some modules after others received it. Never assume a handler runs once per event.
+- **Never drop a message silently**: a message leaves an outbox or inbox only when delivered or handled, or after being written to the module's error queue. A valid message that fails is retried (`RetryLaterAsync`), never dead-lettered; only invalid ones (unreadable, `PoisonMessageException`, validation failure) go to the error queue.
+
 ### Public API Standards
 
 - **Documentation**: All public types and members must have XML documentation

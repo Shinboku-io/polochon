@@ -84,12 +84,12 @@ namespace Polochon.Messaging
                     var signal = module.GetRequiredService<InboxSignal>();
 
                     // Once up front: nothing will signal what a previous run left in a persistent inbox.
-                    _ = await InboxDrainer.DrainAsync(module, logger, stoppingToken);
+                    var result = await InboxDrainer.DrainAsync(module, logger, options.MaxConsecutiveFailures, stoppingToken);
 
                     while (!stoppingToken.IsCancellationRequested)
                     {
-                        await WaitForDeliveryAsync(signal, stoppingToken);
-                        _ = await InboxDrainer.DrainAsync(module, logger, stoppingToken);
+                        await WaitForDeliveryAsync(signal, RetryAfter(result), stoppingToken);
+                        result = await InboxDrainer.DrainAsync(module, logger, options.MaxConsecutiveFailures, stoppingToken);
                     }
                 }
                 else
@@ -97,7 +97,11 @@ namespace Polochon.Messaging
                     using var timer = new PeriodicTimer(options.Clock);
                     while (await timer.WaitForNextTickAsync(stoppingToken))
                     {
-                        _ = await InboxDrainer.DrainAsync(module, logger, stoppingToken);
+                        var result = await InboxDrainer.DrainAsync(module, logger, options.MaxConsecutiveFailures, stoppingToken);
+                        if (RetryAfter(result) is { } delay)
+                        {
+                            await Task.Delay(delay, stoppingToken);
+                        }
                     }
                 }
             }
@@ -108,26 +112,48 @@ namespace Polochon.Messaging
         }
 
         /// <summary>
-        /// Waits for the next delivery into the inbox or, when <see cref="InboxProcessingOptions.IdleSweep"/>
-        /// is set, for that long without one - whichever comes first.
+        /// The delay before reading the inbox again when <paramref name="result"/> stopped on a
+        /// failure, or <c>null</c> when the drain read the inbox to the end.
         /// </summary>
-        private async Task WaitForDeliveryAsync(InboxSignal signal, CancellationToken stoppingToken)
+        private TimeSpan? RetryAfter(InboxDrainResult result)
         {
-            if (options.IdleSweep is not { } idleSweep)
+            if (result.Error is null)
+            {
+                return null;
+            }
+
+            logger.LogWarning("Inbox drain of module {Module} stopped on a failure: reading it again in {RetryDelay}", module.Name, options.RetryDelay);
+            return options.RetryDelay;
+        }
+
+        /// <summary>
+        /// Waits for the next delivery into the inbox, or until <paramref name="retryDelay"/> or
+        /// <see cref="InboxProcessingOptions.IdleSweep"/> has passed without one - whichever comes first.
+        /// </summary>
+        private async Task WaitForDeliveryAsync(InboxSignal signal, TimeSpan? retryDelay, CancellationToken stoppingToken)
+        {
+            var timeout = (retryDelay, options.IdleSweep) switch
+            {
+                ({ } retry, { } idle) => retry < idle ? retry : idle,
+                ({ } retry, null) => retry,
+                (null, var idle) => idle,
+            };
+
+            if (timeout is not { } wait)
             {
                 await signal.WaitAsync(stoppingToken);
                 return;
             }
 
-            using var idle = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            idle.CancelAfter(idleSweep);
+            using var idleSource = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            idleSource.CancelAfter(wait);
             try
             {
-                await signal.WaitAsync(idle.Token);
+                await signal.WaitAsync(idleSource.Token);
             }
             catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
             {
-                logger.LogDebug("Inbox of module {Module} idle for {IdleSweep}, reading it anyway", module.Name, idleSweep);
+                logger.LogDebug("No delivery into the inbox of module {Module} for {Wait}, reading it anyway", module.Name, wait);
             }
         }
     }

@@ -6,6 +6,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - Unreleased
+
+Minor release with breaking changes (pre-1.0): a simpler message lifecycle. Every message is
+validated before it is stored, settled explicitly (completed, retried later, or dead-lettered when
+invalid), and every queue can be monitored. A message is never dropped silently. Released by tagging
+`v0.8.0` once the persistent providers follow.
+
+### Added
+
+- `IOutboxWriter.Validate` and `IInboxWriter.Validate` (`MessageValidation`): whether a queue can
+  store an event and read it back unchanged. Always valid in memory.
+- `UnitOfWork<TContext>` validates every integration event before saving: an invalid one throws an
+  `InvalidIntegrationEventException` (carrying the event and the changed JSON paths) and nothing is
+  saved. The failure is logged and added to the current activity, without the event's values unless
+  the outbox includes its payload. New optional `ILogger` constructor parameter.
+- `IOutboxReader.RetryLaterAsync(message, delay, remainingDestinations)`: gives a message back, at
+  the end of the queue, readable again after `delay`, for the listed modules only.
+  `OutboxMessage.Destinations` carries them (`null` until the message was first dispatched).
+- Event bus: check 1, does a module have a handler for the event; check 2, can its inbox store it.
+  A message is completed once every destination has it; otherwise retried for the others only,
+  after `EventBusOptions.InvalidForInboxRetryDelay` (5 minutes, check 2) or
+  `EventBusOptions.DeliveryFailureRetryDelay` (30 seconds, the inbox write failed).
+- `IInboxReader.ReceiveMessagesAsync` and `InboxMessage`, settled with `CompleteAsync`,
+  `DeadLetterAsync(reason)` (written to the error queue, then removed; kept if that fails) or
+  `RetryLaterAsync(reason)` (kept, hidden for the inbox's retry delay).
+- `PoisonMessageException` and `PoisonMessageException.IsPoison`, and
+  `IntegrationEventToCommandHandler.IsPoison(CommandResult)` (validation failures by default): which
+  failures make a message invalid. Any other failure is retried, never dead-lettered.
+- `InboxDrainResult.DeadLettered` and `Error`; `InboxProcessingOptions.RetryDelay` (5 seconds) and
+  `MaxConsecutiveFailures` (3): a drain goes on past a failing message and stops after 3 failures in
+  a row.
+- `IOutboxMonitor`, `IInboxMonitor`, `IErrorQueueMonitor` (`IQueueMonitor`): count, peek by page
+  (waiting messages included), abandon to the error queue, delete from the error queue, with the
+  `QueueMonitorCapabilities` each supports. Resolved from each module's container.
+- `IErrorQueue.PublishUnreadableMessageAsync(UnreadableMessage, exception)`, for a message that
+  cannot be read back.
+- In-memory outbox and inbox: leases and retry delays from a single readable-from date,
+  `MemoryMessagingOptions` (`InboxRetryDelay` 30 minutes, `LeaseDuration` 5 minutes), monitors, and
+  backlog telemetry (gauges `polochon.messaging.memory.pending`, `.waiting`, `.oldest_age`,
+  `.max_attempt`; counter `polochon.messaging.postponed`). `MemoryErrorQueue` keeps its last 1,000
+  messages and can be monitored.
+
+### Changed
+
+- **Breaking:** `IOutboxReader.AbandonAsync` is replaced by `RetryLaterAsync`; `IOutboxWriter`,
+  `IInboxWriter` and `IInboxReader` have new members (`Validate`, `ReceiveMessagesAsync`), and
+  `IErrorQueue` has `PublishUnreadableMessageAsync`. Custom implementations must add them.
+- **Breaking (behavior):** a handler failure is no longer dead-lettered: the message stays in the
+  inbox and is retried after the retry delay. Only invalid messages go to the error queue. A
+  converter whose business rejections must be dead-lettered overrides `IsPoison(CommandResult)`.
+- `IInboxReader.ReadAllMessagesAsync` removes a message once the next one is requested, and keeps it
+  if the caller's loop stops first.
+- An abandoned message in `MemoryOutbox` is retried instead of dropped.
+
 ## [0.7.0] - Unreleased
 
 Minor release with breaking changes (pre-1.0): the outbox reader contract now settles every

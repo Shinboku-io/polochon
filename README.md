@@ -330,6 +330,41 @@ public sealed class Order : Entity<OrderId>
 
 A single event type must not implement both interfaces - `AddEvent` throws if it does. The two model different concerns on purpose: a domain event's shape is free to change with the aggregate's internals, while an integration event is a contract other modules take a dependency on. If a domain event needs a cross-module consequence, raise a second, distinct integration event instead.
 
+**Integration events are immutable records, and their handlers are idempotent.** This is an architecture constraint, not a convention:
+
+- *immutable*: declare them as `record`s with `init`-only properties. In-memory queues hand the same instance to every module, and persistent ones must read back exactly what was written;
+- *idempotent*: delivery is at least once. A message can be retried for some modules after others received it, or redelivered after a crash, so handling it twice must leave the same state as handling it once.
+
+### Message lifecycle: outbox, event bus, inbox
+
+A message is never dropped silently: it leaves a queue only once delivered or handled, or when it goes to the module's error queue.
+
+1. **Commit.** Before saving, the unit of work checks every integration event it raised with the outbox (`IOutboxWriter.Validate`: an in-memory outbox accepts anything, a persistent one checks that the event is unchanged after a round trip through its serialization). If one is invalid, the commit throws an `InvalidIntegrationEventException` and nothing is saved: neither the event nor the changes that raised it. The error is logged and added to the current trace with the event's type and the JSON paths that change, never the values. To debug, `exception.IntegrationEvent` holds the event itself, and a persistent outbox can be configured to include the full payload.
+2. **Relay.** The event bus reads each outbox (`ReadPendingMessagesAsync`, which leases messages so concurrent readers skip them) and runs two checks for every other module:
+   1. does it have a handler for the event's type? If not, it is not a destination;
+   2. can its inbox store the event (`IInboxWriter.Validate`)? This matters when the inbox serializes differently, or runs another version of the event's type.
+   The message is completed once every destination has it. Otherwise it is given back to the outbox (`RetryLaterAsync`) for the modules that did not get it only: after `EventBusOptions.InvalidForInboxRetryDelay` (5 min) when check 2 failed, after `EventBusOptions.DeliveryFailureRetryDelay` (30 s) when writing to the inbox failed.
+3. **Handle.** The inbox processor receives each message (`IInboxReader.ReceiveMessagesAsync`) and settles it:
+   - handled: completed;
+   - **invalid**, meaning it cannot be deserialized, or its handling throws `PoisonMessageException` or `MessageValidationException`, or the command an `IntegrationEventToCommandHandler` mapped it to fails in a way its `IsPoison(CommandResult)` calls poison (a validation failure by default): written to the error queue, then removed. If the error queue fails, it stays in the inbox;
+   - any other failure: kept (`RetryLaterAsync`), at the end of the queue and hidden for the inbox's retry delay (30 min by default). The drain goes on, but stops after `InboxProcessingOptions.MaxConsecutiveFailures` (3) failures in a row.
+
+**Monitoring.** Every outbox, inbox and error queue can be monitored from its module (`module.GetRequiredService<IOutboxMonitor>()`, `IInboxMonitor`, `IErrorQueueMonitor`):
+
+- `CountAsync`;
+- `PeekAsync`, paged by cursor, which also shows messages waiting for a retry, with their `VisibleAt`, `LastError` and remaining destinations;
+- `AbandonAsync(id, reason)` on an outbox or inbox, which moves the message to the error queue, then removes it;
+- `DeleteAsync(id)` on the error queue.
+
+`Capabilities` tells what a monitor supports: an Azure Storage Queue inbox, for instance, only gives an approximate count and its first visible messages.
+
+**In memory.** The default queues are not durable: a restart loses them. They keep the event itself, so every event is valid for them. Their delays are set through `MemoryMessagingOptions`, registered in each module's container. They publish their backlog on each module's meter:
+
+- gauges `polochon.messaging.memory.pending`, `.waiting`, `.oldest_age` and `.max_attempt`;
+- the counter `polochon.messaging.postponed`, tagged `polochon.queue`.
+
+`MemoryErrorQueue` keeps the last 1,000 messages.
+
 ### Wiring up the unit of work
 
 `UnitOfWork<TContext>` is generic over your `DbContext` and owns one instance of it for its entire lifetime, created via `IDbContextFactory<TContext>` rather than resolved from the ambient DI scope - so it stays short-lived even inside a DI scope that might outlive it (a Blazor Server circuit, for example). Repositories in the same unit of work must use the *same* context instance, `UnitOfWork<TContext>.Context`.

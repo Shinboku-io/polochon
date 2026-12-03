@@ -45,6 +45,8 @@ jobs:
         uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
+          # The SDK of global.json builds every target framework; the older runtimes run their tests.
+          dotnet-version: 10.0.x
 
       - name: Restore
         run: dotnet restore Shinboku.Polochon.slnx

@@ -13,8 +13,9 @@
       1. checks out the latest full release tag in a git worktree (the build tree) and copies onto its
          Directory.Packages.props the versions the source ref sets for the packages it already lists, and its
          .github directory (GITHUB_TOKEN cannot push a commit whose workflows differ from the repository's);
-      2. evaluates every packable project under src/ there and compares its non-private package dependencies
-         with those of its current version: the newest one on nuget.org when it is at least the one of its
+      2. evaluates every packable project under src/ there, for each of its target frameworks, and compares
+         its non-private package dependencies (per framework, leaving out those the framework provides, as
+         'dotnet pack' does) with those of its current version: the newest one on nuget.org when it is at least the one of its
          tags ('v<x.y.z>' or '<PackageId>/v<x.y.z>'), as consumers get that package even when its tags are
          missing or wrong; otherwise the project evaluated at that tag;
       3. releases a package when one of them changed, or when a Polochon package it references is released
@@ -67,13 +68,47 @@ function Invoke-Git {
     & git -C $repositoryRoot @args
 }
 
+# The target framework a central package version applies to: the one its own or its ItemGroup's Condition
+# tests ('$(TargetFramework)' == 'net10.0'), or $null when it applies to every framework.
+function Get-PackageFramework([Xml.XmlElement] $node) {
+    foreach ($element in @($node, $node.ParentNode)) {
+        if ($element.GetAttribute('Condition') -match "'\$\(TargetFramework\)'\s*==\s*'(?<tfm>[^']+)'") {
+            return $Matches.tfm
+        }
+    }
+
+    return $null
+}
+
+# A dependency's key: its package id, and the target framework it applies to when it has one, e.g.
+# 'Microsoft.EntityFrameworkCore (net11.0)'. A package has one version per target framework.
+function Get-DependencyKey([string] $id, [string] $framework) {
+    return $framework ? "$id ($framework)" : $id
+}
+
 function Get-CentralPackageVersions([string] $content) {
     $versions = [ordered]@{}
     foreach ($node in ([xml]$content).SelectNodes('//PackageVersion[@Include and @Version]')) {
-        $versions[$node.Include] = $node.Version
+        $versions[(Get-DependencyKey $node.Include (Get-PackageFramework $node))] = $node.Version
     }
 
     return $versions
+}
+
+# Sets, in a Directory.Packages.props content, the versions $versions gives (keyed as Get-CentralPackageVersions
+# does) to the entries it lists already, and returns the new content. Whitespace and comments are kept.
+function Set-CentralPackageVersions([string] $content, $versions) {
+    $document = [xml]::new()
+    $document.PreserveWhitespace = $true
+    $document.LoadXml($content)
+    foreach ($node in $document.SelectNodes('//PackageVersion[@Include and @Version]')) {
+        $version = $versions[(Get-DependencyKey $node.Include (Get-PackageFramework $node))]
+        if ($null -ne $version) {
+            $node.SetAttribute('Version', $version)
+        }
+    }
+
+    return $document.OuterXml
 }
 
 function New-Worktree([string] $name, [string] $ref) {
@@ -96,38 +131,55 @@ function Step-Patch([version] $version) {
     return [version]::new($version.Major, $version.Minor, $version.Build + 1)
 }
 
-# The NuGet dependencies of a project's package: its package references that flow to consumers, with the
-# version central package management (or a VersionOverride) gives them, and its Polochon project references.
+# The NuGet dependencies of a project's package, per target framework: its package references that flow to
+# consumers, with the version central package management (or a VersionOverride) gives them, keyed by package
+# and framework (see Get-DependencyKey), and its Polochon project references. A package the targeted framework
+# already provides is left out, as 'dotnet pack' prunes it from the package's dependencies.
 function Get-ProjectDependencies([string] $projectPath) {
-    $evaluation = & dotnet msbuild $projectPath -nologo `
-        -getProperty:PackageId -getItem:PackageReference -getItem:PackageVersion -getItem:ProjectReference |
+    $project = & dotnet msbuild $projectPath -nologo `
+        -getProperty:PackageId -getProperty:TargetFramework -getProperty:TargetFrameworks |
         Out-String | ConvertFrom-Json -AsHashtable
-
-    $central = @{}
-    foreach ($item in @($evaluation.Items['PackageVersion'] ?? @())) {
-        $central[$item.Identity] = $item.Version
-    }
-
-    $packages = [Collections.Generic.SortedDictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
-    foreach ($item in @($evaluation.Items['PackageReference'] ?? @())) {
-        if ($item['PrivateAssets'] -eq 'all' -or $item['IsImplicitlyDefined'] -eq 'true') {
-            continue
-        }
-
-        $version = $item['VersionOverride'] ? $item['VersionOverride'] : ($item['Version'] ? $item['Version'] : $central[$item.Identity])
-        $packages[$item.Identity] = $version ?? '(unversioned)'
-    }
-
-    $projects = @(
-        foreach ($item in @($evaluation.Items['ProjectReference'] ?? @())) {
-            [IO.Path]::GetFileNameWithoutExtension($item.Identity)
-        }
+    $frameworks = @(
+        ($project.Properties['TargetFrameworks'] ? $project.Properties['TargetFrameworks'] : $project.Properties['TargetFramework']) -split ';' |
+            ForEach-Object Trim | Where-Object { $_ }
     )
 
+    $packages = [Collections.Generic.SortedDictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $projects = [Collections.Generic.SortedSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($framework in $frameworks) {
+        $evaluation = & dotnet msbuild $projectPath -nologo "-p:TargetFramework=$framework" `
+            -t:CollectPrunePackageReferences -getItem:PrunePackageReference `
+            -getItem:PackageReference -getItem:PackageVersion -getItem:ProjectReference |
+            Out-String | ConvertFrom-Json -AsHashtable
+
+        $central = @{}
+        foreach ($item in @($evaluation.Items['PackageVersion'] ?? @())) {
+            $central[$item.Identity] = $item.Version
+        }
+
+        $pruned = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($item in @($evaluation.Items['PrunePackageReference'] ?? @())) {
+            [void]$pruned.Add($item.Identity)
+        }
+
+        foreach ($item in @($evaluation.Items['PackageReference'] ?? @())) {
+            if ($item['PrivateAssets'] -eq 'all' -or $item['IsImplicitlyDefined'] -eq 'true' -or $pruned.Contains($item.Identity)) {
+                continue
+            }
+
+            $version = $item['VersionOverride'] ? $item['VersionOverride'] : ($item['Version'] ? $item['Version'] : $central[$item.Identity])
+            $packages[(Get-DependencyKey $item.Identity $framework)] = $version ?? '(unversioned)'
+        }
+
+        foreach ($item in @($evaluation.Items['ProjectReference'] ?? @())) {
+            [void]$projects.Add([IO.Path]::GetFileNameWithoutExtension($item.Identity))
+        }
+    }
+
     return [pscustomobject]@{
-        PackageId = $evaluation.Properties['PackageId']
+        PackageId = $project.Properties['PackageId']
         Packages = $packages
-        ProjectReferences = $projects
+        ProjectReferences = @($projects)
     }
 }
 
@@ -154,10 +206,12 @@ function Get-PublishedPackage([string] $packageId) {
 
     $id = $packageId.ToLowerInvariant()
     [xml]$nuspec = (Invoke-WebRequest "$feed/$version/$id.nuspec").Content
+    # Dependencies are grouped by target framework ('net10.0', or '.NETCoreApp10.0' in older packages).
     $packages = [Collections.Generic.SortedDictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($dependency in $nuspec.SelectNodes("//*[local-name()='dependency']")) {
+        $framework = $dependency.ParentNode.GetAttribute('targetFramework') -replace '^\.NETCoreApp(?<version>\d+\.\d+)$', 'net${version}'
         if ($dependency.id -notmatch '^Polochon(\.|$)') {
-            $packages[$dependency.id] = $dependency.version
+            $packages[(Get-DependencyKey $dependency.id $framework)] = $dependency.version
         }
     }
 
@@ -226,15 +280,12 @@ $buildPackagesFile = Join-Path $buildTree $centralPackagesFile
 $buildPackagesContent = [IO.File]::ReadAllText($buildPackagesFile)
 $sourceVersions = Get-CentralPackageVersions ((Invoke-Git show "${sourceCommit}:$centralPackagesFile") -join "`n")
 
-foreach ($entry in (Get-CentralPackageVersions $buildPackagesContent).GetEnumerator()) {
+# Only the entries the release already lists move, each for its own target framework (see Get-DependencyKey).
+$buildPackagesContent = Set-CentralPackageVersions $buildPackagesContent $sourceVersions
+$buildVersions = Get-CentralPackageVersions $buildPackagesContent
+foreach ($entry in $buildVersions.GetEnumerator()) {
     $sourceVersion = $sourceVersions[$entry.Key]
-    if ($null -eq $sourceVersion -or $sourceVersion -eq $entry.Value) {
-        continue
-    }
-
-    $pattern = '(<PackageVersion\s+Include="' + [regex]::Escape($entry.Key) + '"\s+Version=")[^"]*(")'
-    $buildPackagesContent = [regex]::Replace($buildPackagesContent, $pattern, "`${1}$sourceVersion`${2}")
-    if ((Get-CentralPackageVersions $buildPackagesContent)[$entry.Key] -ne $sourceVersion) {
+    if ($null -ne $sourceVersion -and $sourceVersion -ne $entry.Value) {
         throw "Could not set $($entry.Key) to $sourceVersion in the build tree's $centralPackagesFile."
     }
 }

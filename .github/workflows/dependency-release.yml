@@ -45,6 +45,8 @@ jobs:
         uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
+          # The SDK of global.json builds every target framework; the older runtimes run their tests.
+          dotnet-version: 10.0.x
 
       - name: Plan
         id: plan
@@ -59,6 +61,8 @@ jobs:
         uses: actions/setup-dotnet@v6
         with:
           global-json-file: ${{ steps.plan.outputs.build-tree }}/global.json
+          # The SDK of global.json builds every target framework; the older runtimes run their tests.
+          dotnet-version: 10.0.x
 
       - name: Build, test and pack
         if: steps.plan.outputs.released == 'true'
@@ -73,6 +77,12 @@ jobs:
           jq -r '.packages[] | select(.newVersion) | .projectPath' "$PLAN" | while read -r project; do
             dotnet pack "$project" --no-build -c Release $VERSIONS --output "$GITHUB_WORKSPACE/artifacts/nupkgs"
           done
+
+      - name: Check every package ships every target framework
+        if: steps.plan.outputs.released == 'true'
+        working-directory: ${{ steps.plan.outputs.build-tree }}
+        # The script comes from the checkout (older release tags lack it); the frameworks from the build tree.
+        run: pwsh "$GITHUB_WORKSPACE/eng/release/Assert-PackageFrameworks.ps1" "$GITHUB_WORKSPACE/artifacts/nupkgs"
 
       - name: Upload packages and release notes
         if: steps.plan.outputs.released == 'true'

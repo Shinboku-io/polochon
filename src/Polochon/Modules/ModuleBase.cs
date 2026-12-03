@@ -108,7 +108,10 @@ namespace Polochon.Modules
         /// <summary>
         /// Reads this module's inbox until it is empty, handling every integration event exactly as
         /// an <see cref="InboxProcessor"/> would - each in a DI scope of its own, as the system
-        /// identity, with failures routed to the module's <see cref="IErrorQueue"/> - then returns.
+        /// identity - then returns. An invalid message (see <see cref="PoisonMessageException.IsPoison"/>)
+        /// is moved to the module's <see cref="IErrorQueue"/>; a valid one whose handling fails stays
+        /// in the inbox, to be retried by a later drain. The drain stops after
+        /// <see cref="InboxProcessingOptions.DefaultMaxConsecutiveFailures"/> such failures in a row.
         /// </summary>
         /// <remarks>
         /// The on-demand counterpart of <c>WithInboxProcessing</c>: for a module deployed on its own
@@ -117,10 +120,11 @@ namespace Polochon.Modules
         /// polling it. Call it once the module is initialized (after the host has started), and use
         /// <c>DrainInboxAsync&lt;TModule&gt;()</c> on the host's services to also relay the
         /// integration events those messages raised before the process exits. Does not throw when a
-        /// handler fails; check <see cref="InboxDrainResult.Failed"/> instead.
+        /// handler, the inbox or the error queue fails; check <see cref="InboxDrainResult.Error"/>
+        /// (the first failure that left a message in the inbox) and <see cref="InboxDrainResult.Failed"/> instead.
         /// </remarks>
         /// <param name="cancellationToken">Stops the drain between two messages; a message already being handled is finished.</param>
-        /// <returns>How many messages were read, and how many of them failed.</returns>
+        /// <returns>How many messages were read, how many of them failed, and the first failure that left a message in the inbox.</returns>
         /// <exception cref="InvalidOperationException">The module has not been initialized.</exception>
         public Task<InboxDrainResult> ProcessInboxAsync(CancellationToken cancellationToken = default)
             => InboxDrainer.DrainAsync(this, GetRequiredService<ILogger<InboxProcessor>>(), cancellationToken);
@@ -164,12 +168,34 @@ namespace Polochon.Modules
         internal void AddConfigurator(Action<IServiceCollection, ModuleBase> configure) => externalConfigurators.Add(configure);
 
         /// <inheritdoc/>
+        /// <remarks>
+        /// Runs every <see cref="IModuleStartupCheck"/> registered in the module's container once it
+        /// is built, so a misconfigured module fails here - at the host's startup - rather than on
+        /// its first message.
+        /// </remarks>
+        /// <exception cref="InvalidOperationException">A startup check failed.</exception>
         public async Task InitializeAsync(IModuleConfiguration? configuration = null)
         {
             ConfigureAdditionalServices(serviceCollection);
             ApplyExternalConfigurators();
             serviceProvider = serviceCollection.BuildServiceProvider();
+            RunStartupChecks(serviceProvider);
             await OnInitializedAsync().ConfigureAwait(false);
+        }
+
+        private void RunStartupChecks(IServiceProvider services)
+        {
+            foreach (var check in services.GetServices<IModuleStartupCheck>())
+            {
+                try
+                {
+                    check.Check(services);
+                }
+                catch (Exception ex)
+                {
+                    throw new InvalidOperationException($"Module '{Name}' is misconfigured: {ex.Message}", ex);
+                }
+            }
         }
 
         private void ApplyExternalConfigurators()

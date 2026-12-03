@@ -9,8 +9,8 @@ namespace Polochon.Messaging.SqlServer
     /// </summary>
     internal sealed class SqlServerOutboxMessage : OutboxMessage
     {
-        public SqlServerOutboxMessage(object owner, long sequence, Guid leaseId, Guid messageId, IIntegrationEvent message, int attempt)
-            : base(messageId, message, attempt)
+        public SqlServerOutboxMessage(object owner, long sequence, Guid leaseId, Guid messageId, IIntegrationEvent message, int attempt, IReadOnlyCollection<string>? destinations)
+            : base(messageId, message, attempt, destinations)
         {
             Owner = owner;
             Sequence = sequence;

@@ -44,12 +44,11 @@ namespace Polochon.Messaging.AzureQueue.Tests
         }
 
         /// <summary>
-        /// <c>WithAzureQueueInbox</c> resolves <see cref="IInbox"/> and <see cref="IErrorQueue"/>
-        /// to the very same <see cref="AzureQueueInbox"/> instance - a processing failure and a
-        /// message that could not be read both end up in the same Azure error queue.
+        /// <c>WithAzureQueueInbox</c> registers the Azure error queue as the module's
+        /// <see cref="IErrorQueue"/>, and each is also resolved as its own monitor.
         /// </summary>
-        [Fact]
-        public async Task WithAzureQueueInbox_ResolvesIInboxAndIErrorQueue_ToTheSameInstance()
+        [Fact(DisplayName = "WithAzureQueueInbox registers the Azure error queue, and both monitors")]
+        public async Task WithAzureQueueInboxRegistersErrorQueueAndMonitors()
         {
             var services = new ServiceCollection();
             services.AddLogging();
@@ -60,7 +59,9 @@ namespace Polochon.Messaging.AzureQueue.Tests
             var module = (FakeModule)provider.GetRequiredService<IModularModule>();
             await module.InitializeAsync();
 
-            Assert.Same(module.GetRequiredService<IInbox>(), module.GetRequiredService<IErrorQueue>());
+            var errorQueue = Assert.IsType<AzureQueueErrorQueue>(module.GetRequiredService<IErrorQueue>());
+            Assert.Same(module.GetRequiredService<IInbox>(), module.GetRequiredService<IInboxMonitor>());
+            Assert.Same(errorQueue, module.GetRequiredService<IErrorQueueMonitor>());
         }
 
         /// <summary><c>WithAzureQueueInbox</c> returns the same builder instance for chaining.</summary>
@@ -85,16 +86,32 @@ namespace Polochon.Messaging.AzureQueue.Tests
             Assert.Throws<ArgumentNullException>(() => builder.WithAzureQueueInbox(null!));
         }
 
-        /// <summary><c>WithAzureQueueInbox</c> refuses a max dequeue count below one at registration.</summary>
-        [Fact(DisplayName = "WithAzureQueueInbox rejects a max dequeue count below one")]
-        public void WithAzureQueueInboxRejectsMaxDequeueCountBelowOne()
+        /// <summary><c>WithAzureQueueInbox</c> refuses invalid options at registration, not when the module first resolves its inbox.</summary>
+        [Theory(DisplayName = "WithAzureQueueInbox rejects invalid options")]
+        [InlineData(0, 60)]
+        [InlineData(5, 0)]
+        [InlineData(5, 8 * 24 * 3600)]
+        public void WithAzureQueueInboxRejectsInvalidOptions(int warningThreshold, int visibilitySeconds)
         {
             var services = new ServiceCollection();
             var builder = services.AddModule<FakeModule>();
             var options = CreateOptions();
-            options.MaxDequeueCount = 0;
+            options.DequeueCountWarningThreshold = warningThreshold;
+            options.VisibilityTimeout = TimeSpan.FromSeconds(visibilitySeconds);
 
             _ = Assert.Throws<ArgumentOutOfRangeException>(() => builder.WithAzureQueueInbox(options));
+        }
+
+        /// <summary>The obsolete <c>MaxDequeueCount</c> still compiles, and now only sets the warning threshold.</summary>
+        [Fact(DisplayName = "MaxDequeueCount forwards to the dequeue count warning threshold")]
+        public void MaxDequeueCountForwardsToWarningThreshold()
+        {
+            var options = CreateOptions();
+#pragma warning disable CS0618 // Testing the obsolete member on purpose.
+            options.MaxDequeueCount = 12;
+            Assert.Equal(12, options.DequeueCountWarningThreshold);
+            Assert.Equal(12, options.MaxDequeueCount);
+#pragma warning restore CS0618
         }
     }
 }

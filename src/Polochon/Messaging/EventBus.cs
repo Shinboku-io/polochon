@@ -6,21 +6,33 @@ using Polochon.Abstractions.Modules;
 namespace Polochon.Messaging
 {
     /// <summary>
-    /// Cross-module relay: on a fixed clock, reads each module's outbox and delivers every
-    /// message to the inbox of every other module that has a registered handler for it, then
-    /// settles it in the outbox - completed once delivered everywhere, abandoned otherwise.
+    /// Cross-module relay: on a fixed clock, reads each module's outbox and delivers every message
+    /// to the inbox of every other module concerned, then settles it in the outbox.
     /// </summary>
     /// <remarks>
-    /// Only as durable as the outboxes and inboxes it relays between - see their remarks. With a
-    /// durable outbox (e.g. <c>WithSqlServerOutbox</c>) and durable inboxes (e.g.
-    /// <c>WithAzureQueueInbox</c>), a message is delivered at least once: a failed or interrupted
-    /// delivery is retried, so a receiving module can see the same message more than once.
+    /// <para>
+    /// For each module, two checks: (1) does it have a handler for the event's type
+    /// (<c>CanHandleIntegrationEvent</c>)? If not, it is not a destination. (2) Can its inbox store
+    /// the event (<see cref="IInboxWriter.Validate"/>)? If not - or if writing to it fails - the
+    /// other destinations still get it, and the message is given back to the outbox for that
+    /// module only (<see cref="IOutboxReader.RetryLaterAsync"/>, after
+    /// <see cref="EventBusOptions.InvalidForInboxRetryDelay"/> or
+    /// <see cref="EventBusOptions.DeliveryFailureRetryDelay"/>). Once every destination has it, the
+    /// message is completed. A message is never dropped by the bus.
+    /// </para>
+    /// <para>
+    /// Only as durable as the outboxes and inboxes it relays between. With durable ones, a message
+    /// is delivered at least once: integration events are immutable records, and their handlers
+    /// must be idempotent.
+    /// </para>
     /// </remarks>
     public class EventBus : BackgroundService
     {
         private const int BusClockInSeconds = 1;
 
         private readonly IEnumerable<IModularModule> modules;
+
+        private readonly EventBusOptions options;
 
         private readonly ILogger<EventBus> logger;
 
@@ -32,8 +44,25 @@ namespace Polochon.Messaging
         /// <param name="modules">Every registered module, used both as message sources and destinations.</param>
         /// <param name="logger">Logger, resolved through the standard Microsoft.Extensions.Logging pipeline (see <c>AddPolochonLogging</c>/<c>WithSerilog</c>).</param>
         public EventBus(IEnumerable<IModularModule> modules, ILogger<EventBus> logger)
+            : this(modules, new EventBusOptions(), logger)
         {
+        }
+
+        /// <summary>
+        /// Initializes a new instance of the <see cref="EventBus"/> class.
+        /// </summary>
+        /// <param name="modules">Every registered module, used both as message sources and destinations.</param>
+        /// <param name="options">The retry delays.</param>
+        /// <param name="logger">Logger, resolved through the standard Microsoft.Extensions.Logging pipeline.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="options"/> is invalid.</exception>
+        public EventBus(IEnumerable<IModularModule> modules, EventBusOptions options, ILogger<EventBus> logger)
+        {
+            ArgumentNullException.ThrowIfNull(options);
+            options.Validate();
+
             this.modules = modules;
+            this.options = options;
             this.logger = logger;
         }
 
@@ -103,45 +132,59 @@ namespace Polochon.Messaging
         }
 
         /// <summary>
-        /// Delivers one outbox message to the inbox of every other module with a handler for it,
-        /// then settles it: completed if every delivery succeeded, abandoned otherwise. With a
-        /// durable outbox, an abandoned message is delivered again later - to every destination,
-        /// including those that already received it - so delivery is at least once.
+        /// Delivers one outbox message to its destinations - every other module with a handler for
+        /// it, or only those still to deliver to when it was retried - then settles it: completed
+        /// when every destination has it, given back for the others otherwise.
         /// </summary>
         private async Task RelayAsync(IModularModule module, OutboxMessage pending, CancellationToken token)
         {
             var item = pending.Message;
             logger.LogDebug("Found message {MessageType} ({MessageId}) in module {Type}", item.GetType(), pending.MessageId, module.GetType());
 
-            List<Exception>? failures = null;
+            var remaining = new List<string>();
+            TimeSpan? delay = null;
 
-            // Only relay to modules that have a registered handler for this event, mirroring how
-            // commands/queries are routed to the one module that owns them
-            // (CanHandleCommand/CanHandleQuery) - except an integration event is pub/sub, so more
-            // than one module can match.
-            foreach (var destinationModule in modules.Where(x => x != module && x.CanHandleIntegrationEvent(item)))
+            foreach (var destination in Destinations(module, pending))
             {
+                // Check 2: can this module's inbox store the event? If not, it stays in the outbox
+                // for this module, e.g. until it runs a version that reads the event's type.
+                var validation = destination.Inbox.Validate(item);
+                if (!validation.IsValid)
+                {
+                    logger.LogWarning(
+                        "Message {MessageType} ({MessageId}) cannot be stored by the inbox of module {Module}: {Reason} (paths: {Paths}). Retried for that module in {RetryDelay}",
+                        item.GetType(),
+                        pending.MessageId,
+                        destination.Name,
+                        validation.Reason,
+                        validation.Paths,
+                        options.InvalidForInboxRetryDelay);
+                    remaining.Add(destination.Name);
+                    delay = Shortest(delay, options.InvalidForInboxRetryDelay);
+                    continue;
+                }
+
                 try
                 {
-                    await destinationModule.Inbox.PublishMessageAsync(item, token);
+                    await destination.Inbox.PublishMessageAsync(item, token);
                 }
                 catch (Exception ex)
                 {
-                    logger.LogError(ex, "Error sending message {MessageId} to module {Type}", pending.MessageId, destinationModule.GetType());
-                    (failures ??= []).Add(ex);
+                    logger.LogError(ex, "Error sending message {MessageId} to module {Module}: retried for that module in {RetryDelay}", pending.MessageId, destination.Name, options.DeliveryFailureRetryDelay);
+                    remaining.Add(destination.Name);
+                    delay = Shortest(delay, options.DeliveryFailureRetryDelay);
                 }
             }
 
             try
             {
-                if (failures is null)
+                if (remaining.Count == 0)
                 {
                     await module.Outbox.CompleteAsync(pending, token);
                 }
                 else
                 {
-                    var reason = failures.Count == 1 ? failures[0] : new AggregateException(failures);
-                    await module.Outbox.AbandonAsync(pending, reason, token);
+                    await module.Outbox.RetryLaterAsync(pending, delay!.Value, remaining, token);
                 }
             }
             catch (Exception ex)
@@ -149,6 +192,23 @@ namespace Polochon.Messaging
                 logger.LogError(ex, "Error settling message {MessageId} in the outbox of module {Type}", pending.MessageId, module.GetType());
             }
         }
+
+        /// <summary>
+        /// The modules to deliver <paramref name="pending"/> to. Check 1: only modules with a handler
+        /// for the event's type - mirroring how a command or query is routed to the module owning
+        /// it, except an event may have several. A retried message only goes to the modules still
+        /// to deliver to, among those still handling it.
+        /// </summary>
+        private IEnumerable<IModularModule> Destinations(IModularModule source, OutboxMessage pending)
+        {
+            var candidates = modules.Where(x => x != source && x.CanHandleIntegrationEvent(pending.Message));
+            return pending.Destinations is { } names
+                ? candidates.Where(x => names.Contains(x.Name, StringComparer.Ordinal))
+                : candidates;
+        }
+
+        private static TimeSpan Shortest(TimeSpan? current, TimeSpan candidate)
+            => current is { } value && value < candidate ? value : candidate;
 
         /// <inheritdoc/>
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)

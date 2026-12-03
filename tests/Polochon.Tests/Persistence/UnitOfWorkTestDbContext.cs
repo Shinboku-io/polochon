@@ -24,20 +24,19 @@ namespace Polochon.Tests.Persistence
         public DbSet<DeletableTestAggregate> DeletableAggregates => Set<DeletableTestAggregate>();
 
         /// <inheritdoc/>
+        protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+            => configurationBuilder.AddPolochonConventions();
+
+        /// <inheritdoc/>
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             base.OnModelCreating(modelBuilder);
 
-            modelBuilder.Entity<TestAggregate>(builder =>
-            {
-                builder.HasKey(x => x.Identifier);
-                builder.IgnoreRaisedEvents();
-            });
+            modelBuilder.Entity<TestAggregate>(builder => builder.HasKey(x => x.Identifier));
 
             modelBuilder.Entity<DeletableTestAggregate>(builder =>
             {
                 builder.HasKey(x => x.Identifier);
-                builder.IgnoreRaisedEvents();
                 builder.Ignore(x => x.OnDeleteWasCalled);
             });
         }

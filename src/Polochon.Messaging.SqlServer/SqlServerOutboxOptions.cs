@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace Polochon.Messaging.SqlServer
 {
     /// <summary>
-    /// Settings for a module's <see cref="SqlServerOutbox{TContext}"/>: leases, retries, retention
+    /// Settings for a module's <see cref="SqlServerOutbox{TContext}"/>: leases, retention
     /// and how often the table is read.
     /// </summary>
     public sealed class SqlServerOutboxOptions
@@ -43,11 +43,11 @@ namespace Polochon.Messaging.SqlServer
         public int ClaimBatchSize { get; set; } = 50;
 
         /// <summary>
-        /// How many delivery attempts a message gets. Once the last one fails, or a message is
-        /// leased again after that many attempts (e.g. it crashed the process each time), it is
-        /// sent to the module's <c>IErrorQueue</c> and marked processed. Defaults to 5.
+        /// How long a row whose type this process cannot load waits before it is read again - e.g.
+        /// one written by a newer version of the module during a rolling deployment. It stays
+        /// pending, never dead-lettered. Whole seconds, at least one. Defaults to 5 minutes.
         /// </summary>
-        public int MaxAttempts { get; set; } = 5;
+        public TimeSpan UnknownTypeRetryDelay { get; set; } = TimeSpan.FromMinutes(5);
 
         /// <summary>
         /// How often the table is read when this process has not written to it since the last read.
@@ -59,16 +59,12 @@ namespace Polochon.Messaging.SqlServer
         public TimeSpan IdlePollInterval { get; set; } = TimeSpan.FromSeconds(10);
 
         /// <summary>
-        /// Whether each integration event is checked, before it is saved, to come back unchanged
-        /// when read from the table: its type name must resolve to the same type, and serializing
-        /// it, reading it back, then serializing it again must give the same JSON. An event that
-        /// fails the check makes the commit throw, so nothing is saved - instead of being saved,
-        /// then dead-lettered or delivered with missing values once relayed. Typical causes: a
-        /// property without a public setter or matching constructor parameter, or one declared as
-        /// an abstract type or interface. Costs two extra JSON operations per event. Defaults to
-        /// <c>true</c>.
+        /// Whether a failed validation (see <see cref="SqlServerOutbox{TContext}.Validate"/>) carries
+        /// the event's full JSON, logged by the unit of work that rejected it. For debugging only: it
+        /// may hold personal data. Otherwise only the JSON paths that change are reported. Defaults
+        /// to <c>false</c>.
         /// </summary>
-        public bool VerifyRoundTrip { get; set; } = true;
+        public bool IncludePayloadInValidationErrors { get; set; }
 
         /// <summary>
         /// How integration events are serialized into the table, or <c>null</c> for
@@ -87,7 +83,7 @@ namespace Polochon.Messaging.SqlServer
             ArgumentOutOfRangeException.ThrowIfLessThan(IdlePollInterval, TimeSpan.Zero, nameof(IdlePollInterval));
             ArgumentOutOfRangeException.ThrowIfLessThan(CleanupBatchSize, 1, nameof(CleanupBatchSize));
             ArgumentOutOfRangeException.ThrowIfLessThan(ClaimBatchSize, 1, nameof(ClaimBatchSize));
-            ArgumentOutOfRangeException.ThrowIfLessThan(MaxAttempts, 1, nameof(MaxAttempts));
+            ThrowIfNotWholeSeconds(UnknownTypeRetryDelay, TimeSpan.FromSeconds(1), nameof(UnknownTypeRetryDelay));
         }
 
         private static void ThrowIfNotWholeSeconds(TimeSpan value, TimeSpan minimum, string name)

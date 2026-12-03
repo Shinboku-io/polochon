@@ -28,5 +28,7 @@ namespace Polochon.Messaging
             // drain before the message lands, and then wait for the next delivery to see it.
             signal.Notify();
         }
+
+        public MessageValidation Validate(IIntegrationEvent message) => inner.Validate(message);
     }
 }

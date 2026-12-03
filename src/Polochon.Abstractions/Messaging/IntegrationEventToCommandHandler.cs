@@ -50,9 +50,11 @@ namespace Polochon.Abstractions.Messaging
         /// <summary>
         /// Called once the mapped command has been handled, with its result. By default a failed
         /// result throws an <see cref="IntegrationEventHandlingException"/>, so the event is
-        /// reported as failed (e.g. sent to the module's error queue by the inbox processor) instead
-        /// of being silently dropped. Override to react to the outcome (logging, compensation...);
-        /// an override that does not throw marks the event as handled.
+        /// reported as failed instead of being silently dropped: the inbox processor moves it to the
+        /// module's error queue when <see cref="IsPoison"/> says the result means the event is
+        /// invalid, and otherwise keeps it in the inbox and retries it. Override to react to the
+        /// outcome (logging, compensation...): an override that does not throw marks the event as
+        /// handled, and one throwing a <see cref="PoisonMessageException"/> moves it to the error queue.
         /// </summary>
         /// <param name="integrationEvent">The event that was handled.</param>
         /// <param name="command">The command the event was mapped to.</param>
@@ -66,8 +68,29 @@ namespace Polochon.Abstractions.Messaging
 
             return result.IsSuccess
                 ? ValueTask.CompletedTask
-                : throw new IntegrationEventHandlingException(integrationEvent, result);
+                : throw new IntegrationEventHandlingException(integrationEvent, result, IsPoison(result));
         }
+
+        /// <summary>
+        /// Whether the failed <paramref name="result"/> of the mapped command means the event itself
+        /// is invalid, so retrying it can never succeed: it is then moved to the module's error
+        /// queue. Otherwise the event stays in the inbox and is retried, however often it fails. By
+        /// default, only a validation failure (see <see cref="IntegrationEventHandlingException.IsValidationFailure"/>).
+        /// </summary>
+        /// <remarks>
+        /// Override to also dead-letter business rejections that retrying cannot change, e.g. every
+        /// failure but <see cref="ResultCode.UnexpectedError"/> (which unexpected exceptions, such as
+        /// an unavailable database, are reported as):
+        /// <code>
+        /// protected override bool IsPoison(CommandResult result)
+        ///     => result.Result.Code != ResultCode.UnexpectedError.Code;
+        /// </code>
+        /// Keep retried a rejection that may pass later, e.g. one caused by events arriving out of order.
+        /// </remarks>
+        /// <param name="result">The failed result of the mapped command.</param>
+        /// <returns><c>true</c> to move the event to the error queue, <c>false</c> to retry it.</returns>
+        protected virtual bool IsPoison(CommandResult result)
+            => IntegrationEventHandlingException.IsValidationFailure(result);
 
         /// <summary>
         /// Explicit implementation: dispatch is fixed by this base class, so a derived class can

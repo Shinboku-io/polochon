@@ -3,77 +3,71 @@ using Polochon.Abstractions.Domain;
 namespace Polochon.Abstractions.Messaging
 {
     /// <summary>
-    /// Producer side of a module's outbox: stores an integration event for later delivery.
+    /// Write side of a module's outbox: where the module's integration events are published.
     /// Depend on this - not <see cref="IOutboxReader"/> or <see cref="IOutbox"/> - from code that
-    /// only ever needs to publish (e.g. a unit of work), so it cannot accidentally read the
-    /// module's own outbox.
+    /// only publishes.
     /// </summary>
     public interface IOutboxWriter
     {
-        /// <summary>
-        /// Stores an integration event for later delivery via <see cref="IOutboxReader.ReadPendingMessagesAsync"/>.
-        /// </summary>
-        /// <param name="message">The integration event to store.</param>
+        /// <summary>Stores an integration event, readable at once by <see cref="IOutboxReader.ReadPendingMessagesAsync"/>.</summary>
+        /// <param name="message">The integration event to publish. Integration events are immutable records, and handled idempotently.</param>
         /// <param name="cancellationToken">The cancellation token.</param>
         /// <returns>A task that completes once the event is stored.</returns>
         ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken);
+
+        /// <summary>
+        /// Whether this outbox can store <paramref name="message"/> and read it back unchanged. A
+        /// unit of work checks every event it raised before committing, and throws an
+        /// <see cref="InvalidIntegrationEventException"/> - saving nothing - for one that is not.
+        /// </summary>
+        /// <param name="message">The integration event to check.</param>
+        /// <returns>The outcome; never throws for an invalid event.</returns>
+        MessageValidation Validate(IIntegrationEvent message);
     }
 
     /// <summary>
-    /// Bus side of a module's outbox: reads stored integration events for relay to other modules,
-    /// then settles each one. Depend on this - not <see cref="IOutboxWriter"/> or
-    /// <see cref="IOutbox"/> - from code that only ever needs to relay messages out (e.g. the
-    /// cross-module event bus), so it cannot accidentally publish into the module's own outbox.
+    /// Read side of a module's outbox, used by the event bus. Every message read must be settled:
+    /// <see cref="CompleteAsync"/> once delivered, <see cref="RetryLaterAsync"/> otherwise.
     /// </summary>
     /// <remarks>
-    /// Read, deliver, then settle: settle every message read - with <see cref="CompleteAsync"/>
-    /// once delivered, or <see cref="AbandonAsync"/> if delivery failed - before the enumeration
-    /// ends. What happens to a message left unsettled, or abandoned, depends on the
-    /// implementation: a durable outbox gives it back for a later attempt, so it can be delivered
-    /// more than once; the in-memory default drops it.
+    /// A message read is leased: other readers do not see it until it is settled, or until the
+    /// lease expires (e.g. its reader crashed). A message is never removed except by
+    /// <see cref="CompleteAsync"/>, or from the monitor (<see cref="IOutboxMonitor.AbandonAsync"/>).
     /// </remarks>
     public interface IOutboxReader
     {
         /// <summary>
-        /// Reads the integration events currently pending in the outbox. A message read here is
-        /// not removed until it is settled. Does not wait for messages published after the call
-        /// starts - a caller that needs continuous delivery must poll.
+        /// Reads, and leases, the messages readable now, in the order they became readable. Does
+        /// not wait for messages published after the call starts.
         /// </summary>
-        /// <param name="cancellationToken">Stops the read between two messages.</param>
-        /// <returns>The pending messages, in the order they were published.</returns>
+        /// <param name="cancellationToken">Stops reading between two messages.</param>
+        /// <returns>The messages readable now.</returns>
         IAsyncEnumerable<OutboxMessage> ReadPendingMessagesAsync(CancellationToken cancellationToken);
 
-        /// <summary>
-        /// Settles a message read from this outbox as delivered: it will not be read again.
-        /// </summary>
-        /// <param name="message">A message returned by <see cref="ReadPendingMessagesAsync"/> on this outbox.</param>
+        /// <summary>Removes a message once every destination has it.</summary>
+        /// <param name="message">A message read from this outbox.</param>
         /// <param name="cancellationToken">The cancellation token.</param>
-        /// <returns>A task that completes once the message is settled.</returns>
+        /// <returns>A task that completes once the message is removed.</returns>
         ValueTask CompleteAsync(OutboxMessage message, CancellationToken cancellationToken);
 
         /// <summary>
-        /// Settles a message read from this outbox as not delivered, because of
-        /// <paramref name="exception"/>: retried later, or given up on, as the implementation decides.
+        /// Gives a message back, to be read again after <paramref name="delay"/> - at the end of
+        /// the queue - and then delivered only to <paramref name="remainingDestinations"/>.
         /// </summary>
-        /// <param name="message">A message returned by <see cref="ReadPendingMessagesAsync"/> on this outbox.</param>
-        /// <param name="exception">Why delivery failed.</param>
+        /// <param name="message">A message read from this outbox.</param>
+        /// <param name="delay">How long before the message is readable again.</param>
+        /// <param name="remainingDestinations">The names of the modules that did not get the message yet; it is no longer delivered to the others.</param>
         /// <param name="cancellationToken">The cancellation token.</param>
-        /// <returns>A task that completes once the message is settled.</returns>
-        ValueTask AbandonAsync(OutboxMessage message, Exception exception, CancellationToken cancellationToken);
+        /// <returns>A task that completes once the message is given back.</returns>
+        ValueTask RetryLaterAsync(OutboxMessage message, TimeSpan delay, IReadOnlyCollection<string> remainingDestinations, CancellationToken cancellationToken);
     }
 
     /// <summary>
-    /// A module's outbox: holds the integration events the module published until the
-    /// cross-module event bus has relayed them to the modules that handle them.
+    /// A module's outbox: where its integration events wait until the event bus has delivered them
+    /// to every module handling them. The default one is in memory, so not durable (lost on
+    /// restart, and published only once the transaction committed); <c>Polochon.Messaging.SqlServer</c>
+    /// stores them in the module's database, in the same transaction as the changes.
     /// </summary>
-    /// <remarks>
-    /// The default implementation (<c>MemoryOutbox</c>) is not durable: messages live only in
-    /// memory for the lifetime of the current process and are lost on crash or restart, and are
-    /// handed over after the transaction that raised them commits, so a crash in between loses
-    /// them too. Where that is not acceptable, use a durable, transactional outbox, such as the one
-    /// in <c>Polochon.Messaging.SqlServer</c> (<c>WithSqlServerOutbox</c>): it saves integration
-    /// events in the same transaction as the data that raised them, and delivers them at least once.
-    /// </remarks>
     public interface IOutbox : IOutboxWriter, IOutboxReader
     {
     }

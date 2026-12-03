@@ -71,6 +71,27 @@ namespace Polochon.Messaging.AzureQueue.Proxy
             CancellationToken cancellationToken = default);
 
         /// <summary>
+        /// Changes how long a received message stays invisible, without changing its content.
+        /// </summary>
+        /// <param name="messageId">The ID of the message to update.</param>
+        /// <param name="popReceipt">The message's current pop receipt.</param>
+        /// <param name="visibilityTimeout">How long from now the message stays invisible.</param>
+        /// <param name="cancellationToken">A token to cancel the operation.</param>
+        /// <returns>A task that represents the asynchronous operation. The task result contains the message's new pop receipt, which replaces the one passed in.</returns>
+        Task<Response<UpdateReceipt>> UpdateMessageVisibilityAsync(
+            string messageId,
+            string popReceipt,
+            TimeSpan visibilityTimeout,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Gets the queue's properties, including its approximate message count.
+        /// </summary>
+        /// <param name="cancellationToken">A token to cancel the operation.</param>
+        /// <returns>A task that represents the asynchronous operation. The task result contains the queue's properties.</returns>
+        Task<Response<QueueProperties>> GetPropertiesAsync(CancellationToken cancellationToken = default);
+
+        /// <summary>
         /// Clears all messages from the queue.
         /// </summary>
         /// <param name="cancellationToken">A token to cancel the operation.</param>

@@ -18,7 +18,7 @@ namespace Polochon.Messaging.SqlServer
         {
             Claim = $"""
                 WITH [batch] AS (
-                    SELECT TOP (@batch) [Sequence], [MessageId], [MessageType], [Payload], [Attempts], [LeaseId], [LockedUntil]
+                    SELECT TOP (@batch) [Sequence], [MessageId], [MessageType], [Payload], [Attempts], [LeaseId], [LockedUntil], [Destinations]
                     FROM {table} WITH (UPDLOCK, READPAST, ROWLOCK)
                     WHERE [ProcessedAt] IS NULL
                       AND [Sequence] > @after
@@ -29,7 +29,7 @@ namespace Polochon.Messaging.SqlServer
                 SET [LeaseId] = @lease,
                     [LockedUntil] = DATEADD(second, @leaseSeconds, SYSUTCDATETIME()),
                     [Attempts] = [Attempts] + 1
-                OUTPUT inserted.[Sequence], inserted.[MessageId], inserted.[MessageType], inserted.[Payload], inserted.[Attempts];
+                OUTPUT inserted.[Sequence], inserted.[MessageId], inserted.[MessageType], inserted.[Payload], inserted.[Attempts], inserted.[Destinations];
                 """;
 
             Complete = $"""
@@ -40,8 +40,18 @@ namespace Polochon.Messaging.SqlServer
 
             Release = $"""
                 UPDATE {table}
-                SET [LeaseId] = NULL, [LockedUntil] = NULL, [Attempts] = [Attempts] - @undo, [LastError] = COALESCE(@error, [LastError])
+                SET [LeaseId] = NULL,
+                    [LockedUntil] = CASE WHEN @delaySeconds > 0 THEN DATEADD(second, @delaySeconds, SYSUTCDATETIME()) END,
+                    [Attempts] = [Attempts] - @undo,
+                    [LastError] = COALESCE(@error, [LastError]),
+                    [Destinations] = COALESCE(@destinations, [Destinations])
                 WHERE [Sequence] = @sequence AND [LeaseId] = @lease;
+                """;
+
+            Abandon = $"""
+                UPDATE {table}
+                SET [ProcessedAt] = SYSUTCDATETIME(), [LeaseId] = NULL, [LockedUntil] = NULL, [LastError] = @error
+                WHERE [MessageId] = @messageId AND [ProcessedAt] IS NULL;
                 """;
 
             Cleanup = $"""
@@ -61,10 +71,14 @@ namespace Polochon.Messaging.SqlServer
         public string Complete { get; }
 
         /// <summary>
-        /// Gives a leased row back for a later attempt, recording <c>@error</c> if not null and
-        /// taking <c>@undo</c> (0 or 1) off its attempts when it was never handed out.
+        /// Gives a leased row back, readable again in <c>@delaySeconds</c> (at once when 0),
+        /// recording <c>@error</c> and <c>@destinations</c> when not null, and taking <c>@undo</c>
+        /// (0 or 1) off its attempts when it was never handed out.
         /// </summary>
         public string Release { get; }
+
+        /// <summary>Marks the pending row <c>@messageId</c> processed with <c>@error</c>, whoever leases it.</summary>
+        public string Abandon { get; }
 
         /// <summary>Deletes up to <c>@batch</c> rows processed more than <c>@retentionSeconds</c> ago.</summary>
         public string Cleanup { get; }

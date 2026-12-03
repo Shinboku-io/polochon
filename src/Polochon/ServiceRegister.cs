@@ -1,4 +1,5 @@
 ﻿using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Polochon.Abstractions.CQRS;
 using Polochon.Logging;
 using Polochon.Mediation;
@@ -24,9 +25,16 @@ namespace Polochon
                 .AddPolochonLogging()
                 .AddPolochonUserIdentity()
                 .AddSingleton<IPolochonDispatcher, PolochonRouter>()
+                .TryAddEventBusOptions()
                 .AddSingleton<EventBus>()
                 .AddHostedService(provider => provider.GetRequiredService<EventBus>())
                 .AddHostedService<LifecycleService>();
+        }
+
+        private static IServiceCollection TryAddEventBusOptions(this IServiceCollection services)
+        {
+            services.TryAddSingleton(new EventBusOptions());
+            return services;
         }
     }
 }

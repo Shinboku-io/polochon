@@ -87,7 +87,10 @@ namespace Polochon.Tests.Messaging
 
             protected override void ConfigureAdditionalServices(IServiceCollection services)
             {
+                // IntegrationEventToCommandHandlerTests also reacts to TestIntegrationEvent in every
+                // module scanning this assembly; its command handler needs its own recorder.
                 services.AddSingleton<Recorder>();
+                services.AddSingleton<IntegrationEventToCommandHandlerTests.Recorder>();
             }
         }
 
@@ -132,12 +135,12 @@ namespace Polochon.Tests.Messaging
         }
 
         /// <summary>
-        /// When the mapped command's handler throws, the module reports it as a failed result, and
-        /// the original event is routed to the module's <see cref="IErrorQueue"/> instead of being
-        /// silently dropped.
+        /// When the mapped command's handler throws, the event is valid, so the failure is the
+        /// process's: the message stays in the inbox, hidden until its retry delay passes, and is
+        /// never routed to the module's <see cref="IErrorQueue"/>.
         /// </summary>
-        [Fact]
-        public async Task ExecuteAsync_WhenHandlerThrows_RoutesFailureToErrorQueue()
+        [Fact(DisplayName = "A failing valid message stays in the inbox for a later retry and is never sent to the error queue")]
+        public async Task FailingValidMessageIsRetriedNotDeadLettered()
         {
             await using var module = new FakeModule();
             await module.InitializeAsync();
@@ -145,27 +148,18 @@ namespace Polochon.Tests.Messaging
             var inboxWriter = module.GetRequiredService<IInboxWriter>();
             await inboxWriter.PublishMessageAsync(new TestIntegrationEvent("boom"), CancellationToken.None);
 
-            var processor = new InboxProcessor(module, TimeSpan.FromMilliseconds(20), NullLogger<InboxProcessor>.Instance);
+            var options = new InboxProcessingOptions { Clock = TimeSpan.FromMilliseconds(10), RetryDelay = TimeSpan.FromMilliseconds(10) };
+            var processor = new InboxProcessor(module, options, NullLogger<InboxProcessor>.Instance);
             await processor.StartAsync(CancellationToken.None);
-            try
-            {
-                var errorQueue = (MemoryErrorQueue)module.GetRequiredService<IErrorQueue>();
-                var deadline = DateTime.UtcNow.AddSeconds(5);
-                while (errorQueue.Failures.Count == 0 && DateTime.UtcNow < deadline)
-                {
-                    await Task.Delay(10);
-                }
+            await Task.Delay(300);
+            await processor.StopAsync(CancellationToken.None);
 
-                var failure = Assert.Single(errorQueue.Failures);
-                var failedEvent = Assert.IsType<TestIntegrationEvent>(failure.Message);
-                Assert.Equal("boom", failedEvent.Payload);
-                var exception = Assert.IsType<IntegrationEventHandlingException>(failure.Exception);
-                Assert.Equal(ResultCode.UnexpectedError, exception.Result.Result);
-            }
-            finally
-            {
-                await processor.StopAsync(CancellationToken.None);
-            }
+            Assert.Empty(((MemoryErrorQueue)module.GetRequiredService<IErrorQueue>()).Failures);
+
+            // Still in the inbox, hidden until its retry delay passes, with the reason.
+            var waiting = Assert.Single((await module.GetRequiredService<IInboxMonitor>().PeekAsync(null, 10, CancellationToken.None)).Messages);
+            Assert.NotNull(waiting.VisibleAt);
+            Assert.Contains(nameof(IntegrationEventHandlingException), waiting.LastError, StringComparison.Ordinal);
         }
 
         /// <summary><c>WithInboxProcessing</c> registers an <see cref="InboxProcessor"/> as a host-level hosted service.</summary>
@@ -350,6 +344,8 @@ namespace Polochon.Tests.Messaging
                 new() { Mode = InboxProcessingMode.Polling, Clock = TimeSpan.Zero },
                 new() { Mode = InboxProcessingMode.InProcess, IdleSweep = TimeSpan.FromSeconds(-1) },
                 new() { Mode = (InboxProcessingMode)42 },
+                new() { RetryDelay = TimeSpan.Zero },
+                new() { MaxConsecutiveFailures = 0 },
             ];
 
             foreach (var options in invalid)
@@ -413,27 +409,29 @@ namespace Polochon.Tests.Messaging
         /// <summary>In-memory inbox counting how often it is read, to tell polling from signaled reads.</summary>
         private sealed class CountingInbox : IInbox
         {
-            private readonly System.Collections.Concurrent.ConcurrentQueue<Abstractions.Domain.IIntegrationEvent> messages = new();
+            private readonly MemoryInbox inner;
             private int readCount;
+
+            public CountingInbox(IErrorQueue errorQueue, MemoryMessagingOptions options)
+            {
+                inner = new MemoryInbox(errorQueue, options);
+            }
 
             public int ReadCount => Volatile.Read(ref readCount);
 
-            public async IAsyncEnumerable<Abstractions.Domain.IIntegrationEvent> ReadAllMessagesAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+            public IAsyncEnumerable<InboxMessage> ReceiveMessagesAsync(CancellationToken cancellationToken)
             {
                 _ = Interlocked.Increment(ref readCount);
-                while (messages.TryDequeue(out var message))
-                {
-                    yield return message;
-                }
-
-                await Task.CompletedTask;
+                return inner.ReceiveMessagesAsync(cancellationToken);
             }
+
+            public IAsyncEnumerable<Abstractions.Domain.IIntegrationEvent> ReadAllMessagesAsync(CancellationToken cancellationToken)
+                => inner.ReadAllMessagesAsync(cancellationToken);
 
             public ValueTask PublishMessageAsync(Abstractions.Domain.IIntegrationEvent message, CancellationToken cancellationToken)
-            {
-                messages.Enqueue(message);
-                return ValueTask.CompletedTask;
-            }
+                => inner.PublishMessageAsync(message, cancellationToken);
+
+            public MessageValidation Validate(Abstractions.Domain.IIntegrationEvent message) => inner.Validate(message);
         }
 
         /// <summary><see cref="FakeModule"/> with a <see cref="CountingInbox"/> in place of its default inbox.</summary>
@@ -446,7 +444,10 @@ namespace Polochon.Tests.Messaging
 
             protected override void ConfigureAdditionalServices(IServiceCollection services)
             {
+                // IntegrationEventToCommandHandlerTests also reacts to TestIntegrationEvent in every
+                // module scanning this assembly; its command handler needs its own recorder.
                 services.AddSingleton<Recorder>();
+                services.AddSingleton<IntegrationEventToCommandHandlerTests.Recorder>();
                 services.AddSingleton<IInbox, CountingInbox>();
             }
         }

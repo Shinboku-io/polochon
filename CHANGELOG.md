@@ -6,6 +6,110 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1] - Unreleased
+
+Fix release, with breaking changes (pre-1.0): a simpler message lifecycle, so that a valid message is
+never erased nor dead-lettered. Every message is validated before it is stored, settled explicitly
+(completed, retried later, or dead-lettered only when invalid), and every queue can be monitored.
+A message is never dropped silently. Released by tagging `v0.7.1`.
+
+### Added
+
+- `IOutboxWriter.Validate` and `IInboxWriter.Validate` (`MessageValidation`): whether a queue can
+  store an event and read it back unchanged. Always valid in memory.
+- `UnitOfWork<TContext>` validates every integration event before saving: an invalid one throws an
+  `InvalidIntegrationEventException` (carrying the event and the changed JSON paths) and nothing is
+  saved. The failure is logged and added to the current activity, without the event's values unless
+  the outbox includes its payload. New optional `ILogger` constructor parameter.
+- `IOutboxReader.RetryLaterAsync(message, delay, remainingDestinations)`: gives a message back, at
+  the end of the queue, readable again after `delay`, for the listed modules only.
+  `OutboxMessage.Destinations` carries them (`null` until the message was first dispatched).
+- Event bus: check 1, does a module have a handler for the event; check 2, can its inbox store it.
+  A message is completed once every destination has it; otherwise retried for the others only,
+  after `EventBusOptions.InvalidForInboxRetryDelay` (5 minutes, check 2) or
+  `EventBusOptions.DeliveryFailureRetryDelay` (30 seconds, the inbox write failed).
+- `IInboxReader.ReceiveMessagesAsync` and `InboxMessage`, settled with `CompleteAsync`,
+  `DeadLetterAsync(reason)` (written to the error queue, then removed; kept if that fails) or
+  `RetryLaterAsync(reason)` (kept, hidden for the inbox's retry delay).
+- `PoisonMessageException` and `PoisonMessageException.IsPoison`, and
+  `IntegrationEventToCommandHandler.IsPoison(CommandResult)` (validation failures by default): which
+  failures make a message invalid. Any other failure is retried, never dead-lettered.
+- `InboxDrainResult.DeadLettered` and `Error`; `InboxProcessingOptions.RetryDelay` (5 seconds) and
+  `MaxConsecutiveFailures` (3): a drain goes on past a failing message and stops after 3 failures in
+  a row.
+- `IOutboxMonitor`, `IInboxMonitor`, `IErrorQueueMonitor` (`IQueueMonitor`): count, peek by page
+  (waiting messages included), abandon to the error queue, delete from the error queue, with the
+  `QueueMonitorCapabilities` each supports. Resolved from each module's container.
+- `IErrorQueue.PublishUnreadableMessageAsync(UnreadableMessage, exception)`, for a message that
+  cannot be read back.
+- In-memory outbox and inbox: leases and retry delays from a single readable-from date,
+  `MemoryMessagingOptions` (`InboxRetryDelay` 30 minutes, `LeaseDuration` 5 minutes), monitors, and
+  backlog telemetry (gauges `polochon.messaging.memory.pending`, `.waiting`, `.oldest_age`,
+  `.max_attempt`; counter `polochon.messaging.postponed`). `MemoryErrorQueue` keeps its last 1,000
+  messages and can be monitored.
+
+- `Polochon.Messaging.SqlServer`:
+  - `SqlServerOutbox.Validate` (JSON round trip, now always on), `RetryLaterAsync` (delay rounded
+    up to whole seconds, remaining destinations in the new `Destinations` column) and the outbox
+    monitor (`IOutboxMonitor`, every capability; abandoning writes the message to the error queue,
+    then marks it processed);
+  - `SqlServerOutboxOptions.IncludePayloadInValidationErrors` (off by default) and
+    `UnknownTypeRetryDelay` (5 minutes): a row whose type this process cannot load stays pending;
+    only invalid JSON or a type that is not an integration event is dead-lettered;
+  - `SqlServerErrorQueue<TContext>`, `modelBuilder.AddPolochonErrorQueue()` and
+    `WithSqlServerErrorQueue<TModule, TContext>()`: a durable error queue in the module's database,
+    with its monitor (`IErrorQueueMonitor`);
+  - `JsonRoundTrip` moves to `Polochon.Abstractions.Messaging` (public), shared by persistent queues;
+  - `WithSqlServerOutbox` and `WithSqlServerErrorQueue` check at module startup that the context
+    can be created and maps their table: a missing mapping fails the host's startup, not the first
+    message.
+- `Polochon.Messaging.AzureQueue`:
+  - `AzureQueueInbox.Validate` (JSON round trip with the inbox's kebab-case settings, optional
+    payload in failures through `PersistentInboxOptions.IncludePayloadInValidationErrors`);
+  - messages received one at a time, kept invisible while handled by renewing their visibility
+    (`PersistentInboxOptions.VisibilityTimeout`, 1 minute), and settled explicitly: deleted once
+    handled, written to the module's error queue then deleted when invalid (kept if that write
+    fails), hidden for `PersistentInboxOptions.RetryDelay` (30 minutes) when handling failed. A
+    message of an unknown type is left in the queue; only an unreadable one is dead-lettered;
+  - `AzureQueueErrorQueue`: the Azure error queue, now a class of its own, registered as the
+    module's `IErrorQueue` by `WithAzureQueueInbox` (a later `WithSqlServerErrorQueue` replaces it);
+  - degraded monitors (`QueueMonitorCapabilities.None`) for both: approximate count, first visible
+    messages only, abandon or delete only while visible;
+  - `IQueueClientProxy.UpdateMessageVisibilityAsync` and `GetPropertiesAsync`;
+    `ErrorMessageEnvelope.SourceQueue`, `SourceMessageId` and `DequeueCount`;
+  - `PersistentInboxOptions.DequeueCountWarningThreshold` (5): a warning above it, never a rejection.
+- `IModuleStartupCheck`: checks registered in a module's container run once it is built
+  (`ModuleBase.InitializeAsync`); a failing one fails the initialization, naming the module.
+- `modelConfigurationBuilder.AddPolochonConventions()` (in `ConfigureConventions`): ignores the
+  `DomainEvents`/`IntegrationEvents` collections of every aggregate, so no entity needs
+  `IgnoreRaisedEvents()`.
+
+### Changed
+
+- **Breaking (`Polochon.Messaging.SqlServer`):** add a migration for the new `Destinations` column
+  of the outbox table (and for the error queue table if you use it). `SqlServerOutboxOptions.MaxAttempts`
+  and `VerifyRoundTrip` are removed: a valid message is never dead-lettered, and validation always
+  runs (through the unit of work, or in `PublishMessageAsync`, which now throws
+  `InvalidIntegrationEventException`).
+- **Breaking (`Polochon.Messaging.AzureQueue`):** `AzureQueueInbox` no longer implements
+  `IErrorQueue` (see `AzureQueueErrorQueue`), and takes the module's `IErrorQueue` in its
+  constructor. `IQueueClientProxy` has two new members, for custom implementations. A message is no
+  longer rejected after `MaxDequeueCount` receptions: that option is obsolete and only sets
+  `DequeueCountWarningThreshold`.
+- **Deprecated:** `EntityTypeBuilder.IgnoreRaisedEvents()`, replaced by
+  `configurationBuilder.AddPolochonConventions()` in the `DbContext`'s `ConfigureConventions`, which
+  ignores the raised-event collections of every aggregate at once. It will be removed in a later
+  version.
+- **Breaking:** `IOutboxReader.AbandonAsync` is replaced by `RetryLaterAsync`; `IOutboxWriter`,
+  `IInboxWriter` and `IInboxReader` have new members (`Validate`, `ReceiveMessagesAsync`), and
+  `IErrorQueue` has `PublishUnreadableMessageAsync`. Custom implementations must add them.
+- **Breaking (behavior):** a handler failure is no longer dead-lettered: the message stays in the
+  inbox and is retried after the retry delay. Only invalid messages go to the error queue. A
+  converter whose business rejections must be dead-lettered overrides `IsPoison(CommandResult)`.
+- `IInboxReader.ReadAllMessagesAsync` removes a message once the next one is requested, and keeps it
+  if the caller's loop stops first.
+- An abandoned message in `MemoryOutbox` is retried instead of dropped.
+
 ## [0.7.0] - Unreleased
 
 Minor release with breaking changes (pre-1.0): the outbox reader contract now settles every

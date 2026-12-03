@@ -45,7 +45,13 @@ namespace Polochon.Messaging.SqlServer
         /// </summary>
         public DateTime? ProcessedAt { get; set; }
 
-        /// <summary>Why the last delivery attempt failed, or why the row was dead-lettered.</summary>
+        /// <summary>Why the last delivery attempt failed, or why the row was dead-lettered or abandoned.</summary>
         public string? LastError { get; set; }
+
+        /// <summary>
+        /// The names of the modules still to deliver to, as a JSON array, once the message was
+        /// retried for some of them only; <c>null</c> until then (every module handling it).
+        /// </summary>
+        public string? Destinations { get; set; }
     }
 }

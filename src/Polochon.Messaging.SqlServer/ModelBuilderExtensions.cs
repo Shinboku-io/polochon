@@ -17,6 +17,15 @@ namespace Polochon.Messaging.SqlServer
         /// <summary>The longest <see cref="OutboxRecord.MessageType"/> accepted.</summary>
         public const int MaxMessageTypeLength = 512;
 
+        /// <summary>The longest remaining-destinations list the outbox stores, as JSON.</summary>
+        public const int MaxDestinationsLength = 4000;
+
+        /// <summary>The error queue table name used when none is given.</summary>
+        public const string DefaultErrorTableName = "ErrorMessages";
+
+        /// <summary>The longest source name and source message id the error queue stores.</summary>
+        public const int MaxSourceLength = 512;
+
         /// <summary>
         /// Maps <see cref="OutboxRecord"/> to the outbox table, with the two filtered indexes it
         /// relies on: one over pending rows, to claim them, and one over processed rows, to delete
@@ -56,6 +65,7 @@ namespace Polochon.Messaging.SqlServer
                 _ = builder.Property(x => x.LockedUntil).HasColumnName(nameof(OutboxRecord.LockedUntil));
                 _ = builder.Property(x => x.ProcessedAt).HasColumnName(nameof(OutboxRecord.ProcessedAt));
                 _ = builder.Property(x => x.LastError).HasColumnName(nameof(OutboxRecord.LastError)).HasMaxLength(MaxErrorLength);
+                _ = builder.Property(x => x.Destinations).HasColumnName(nameof(OutboxRecord.Destinations)).HasMaxLength(MaxDestinationsLength);
 
                 // Claim path: only pending rows, in relay order, with the lease expiry to skip
                 // leased ones without reading the base table.
@@ -69,6 +79,41 @@ namespace Polochon.Messaging.SqlServer
                 _ = builder.HasIndex(x => x.ProcessedAt)
                     .HasDatabaseName($"IX_{tableName}_Processed")
                     .HasFilter("[ProcessedAt] IS NOT NULL");
+            });
+
+            return modelBuilder;
+        }
+
+        /// <summary>
+        /// Maps the error queue table (see <see cref="SqlServerErrorQueue{TContext}"/>) into the
+        /// module's <c>DbContext</c>: one row per invalid or abandoned message, kept until deleted
+        /// from its monitor. Add a migration after calling it.
+        /// </summary>
+        /// <param name="modelBuilder">The model builder of the module's <c>DbContext</c>.</param>
+        /// <param name="schema">The table's schema, or <c>null</c> for the model's default schema.</param>
+        /// <param name="tableName">The table's name. Modules sharing a database must not share an error table.</param>
+        /// <returns>The same model builder.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="modelBuilder"/> is <c>null</c>.</exception>
+        /// <exception cref="ArgumentException"><paramref name="tableName"/> is empty.</exception>
+        public static ModelBuilder AddPolochonErrorQueue(this ModelBuilder modelBuilder, string? schema = null, string tableName = DefaultErrorTableName)
+        {
+            ArgumentNullException.ThrowIfNull(modelBuilder);
+            ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
+
+            _ = modelBuilder.Entity<ErrorRecord>(builder =>
+            {
+                _ = builder.ToTable(tableName, schema);
+                _ = builder.HasKey(x => x.Sequence);
+                _ = builder.Property(x => x.Sequence).HasColumnName(nameof(ErrorRecord.Sequence)).UseIdentityColumn();
+                _ = builder.Property(x => x.Id).HasColumnName(nameof(ErrorRecord.Id));
+                _ = builder.Property(x => x.MessageType).HasColumnName(nameof(ErrorRecord.MessageType)).HasMaxLength(MaxMessageTypeLength).IsRequired();
+                _ = builder.Property(x => x.Content).HasColumnName(nameof(ErrorRecord.Content)).IsRequired();
+                _ = builder.Property(x => x.Error).HasColumnName(nameof(ErrorRecord.Error)).IsRequired();
+                _ = builder.Property(x => x.Source).HasColumnName(nameof(ErrorRecord.Source)).HasMaxLength(MaxSourceLength);
+                _ = builder.Property(x => x.SourceMessageId).HasColumnName(nameof(ErrorRecord.SourceMessageId)).HasMaxLength(MaxSourceLength);
+                _ = builder.Property(x => x.Attempt).HasColumnName(nameof(ErrorRecord.Attempt));
+                _ = builder.Property(x => x.FailedAt).HasColumnName(nameof(ErrorRecord.FailedAt)).HasDefaultValueSql("SYSUTCDATETIME()");
+                _ = builder.HasIndex(x => x.Id).IsUnique().HasDatabaseName($"IX_{tableName}_Id");
             });
 
             return modelBuilder;

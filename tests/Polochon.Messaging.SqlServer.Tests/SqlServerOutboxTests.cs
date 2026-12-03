@@ -129,33 +129,122 @@ namespace Polochon.Messaging.SqlServer.Tests
         }
 
         /// <summary>
-        /// An abandoned message is retried with its next attempt number; once it has used up its
-        /// attempts, it goes to the error queue and is marked processed with the reason.
+        /// A message retried 10 times - e.g. a destination down - stays pending, never
+        /// dead-lettered, and is delivered once the destination is back.
         /// </summary>
-        [Fact]
-        public async Task AbandonedMessage_IsRetried_ThenDeadLettered()
+        [Fact(DisplayName = "A message retried 10 times stays pending, then is delivered, never dead-lettered")]
+        public async Task RetriedMessageStaysPendingUntilDelivered()
         {
-            var outbox = fixture.CreateOutbox(Options(maxAttempts: 2), errorQueue);
+            var outbox = fixture.CreateOutbox(Options(), errorQueue);
             await CommitAsync(outbox, "failing");
 
-            var firstAttempt = Assert.Single(await ReadAndAbandonAsync(outbox, "first failure"));
-            Assert.Equal(1, firstAttempt.Attempt);
-            var row = Assert.Single(await fixture.ReadRowsAsync());
-            Assert.Null(row.ProcessedAt);
-            Assert.Contains("first failure", row.LastError, StringComparison.Ordinal);
-            Assert.Empty(errorQueue.Failures);
+            Guid? messageId = null;
+            for (var attempt = 1; attempt <= 10; attempt++)
+            {
+                var failed = Assert.Single(await ReadAndRetryAsync(outbox, TimeSpan.Zero, ["billing"]));
+                Assert.Equal(attempt, failed.Attempt);
+                messageId ??= failed.MessageId;
+                Assert.Equal(messageId, failed.MessageId);
+                Assert.Null(Assert.Single(await fixture.ReadRowsAsync()).ProcessedAt);
+            }
 
-            var secondAttempt = Assert.Single(await ReadAndAbandonAsync(outbox, "second failure"));
-            Assert.Equal(2, secondAttempt.Attempt);
-            Assert.Equal(firstAttempt.MessageId, secondAttempt.MessageId);
+            var delivered = Assert.Single(await ReadAndCompleteAsync(outbox));
+            Assert.Equal(11, delivered.Attempt);
+            Assert.Equal(["billing"], delivered.Destinations);
+            Assert.NotNull(Assert.Single(await fixture.ReadRowsAsync()).ProcessedAt);
+            Assert.Empty(errorQueue.Failures);
+            Assert.Empty(errorQueue.Unreadable);
+        }
+
+        /// <summary>A message retried later is not readable before its delay, and comes back with its remaining destinations.</summary>
+        [Fact(DisplayName = "A message retried later waits for its delay and keeps its remaining destinations")]
+        public async Task RetriedMessageWaitsForItsDelay()
+        {
+            var outbox = fixture.CreateOutbox(Options(), errorQueue);
+            await CommitAsync(outbox, "later");
+
+            var first = Assert.Single(await ReadAndRetryAsync(outbox, TimeSpan.FromMinutes(5), ["billing", "shipping"]));
+            Assert.Null(first.Destinations);
+
+            Assert.Empty(await ReadAndCompleteAsync(outbox));
+            var row = Assert.Single(await fixture.ReadRowsAsync());
+            Assert.Null(row.LeaseId);
+            Assert.True(row.LockedUntil > DateTime.UtcNow.AddMinutes(4));
+            Assert.Equal("""["billing","shipping"]""", row.Destinations);
+
+            _ = await fixture.ExecuteAsync($"UPDATE {SqlServerFixture.Table} SET [LockedUntil] = DATEADD(second, -1, SYSUTCDATETIME());");
+            var retried = Assert.Single(await ReadAndCompleteAsync(outbox));
+            Assert.Equal(2, retried.Attempt);
+            Assert.Equal(["billing", "shipping"], retried.Destinations);
+        }
+
+        /// <summary>The monitor counts and pages through pending messages, waiting ones included.</summary>
+        [Fact(DisplayName = "The outbox monitor counts and pages through pending messages, waiting ones included")]
+        public async Task MonitorPagesThroughPendingMessages()
+        {
+            var outbox = fixture.CreateOutbox(Options(), errorQueue);
+            await CommitAsync(outbox, "m0", "m1", "m2");
+            await foreach (var pending in outbox.ReadPendingMessagesAsync(CancellationToken.None))
+            {
+                if (Payload(pending) == "m0")
+                {
+                    await outbox.RetryLaterAsync(pending, TimeSpan.FromMinutes(5), ["billing"], CancellationToken.None);
+                }
+                else if (Payload(pending) == "m2")
+                {
+                    await outbox.CompleteAsync(pending, CancellationToken.None);
+                }
+            }
+
+            var first = await outbox.PeekAsync(null, 1, CancellationToken.None);
+            var second = await outbox.PeekAsync(first.NextCursor, 1, CancellationToken.None);
+
+            Assert.Equal(QueueMonitorCapabilities.All, outbox.Capabilities);
+            Assert.Equal(2, await outbox.CountAsync(CancellationToken.None));
+            var waiting = Assert.Single(first.Messages);
+            Assert.Contains("m0", waiting.Content, StringComparison.Ordinal);
+            Assert.NotNull(waiting.VisibleAt);
+            Assert.Equal(["billing"], waiting.Destinations);
+            Assert.Equal(1, waiting.Attempt);
+            Assert.Contains("m1", Assert.Single(second.Messages).Content, StringComparison.Ordinal);
+            Assert.Null(second.Messages[0].VisibleAt);
+            Assert.Null(second.NextCursor);
+        }
+
+        /// <summary>Abandoning from the monitor writes the message to the error queue, then marks it processed.</summary>
+        [Fact(DisplayName = "Abandoning an outbox message moves it to the error queue, then marks it processed")]
+        public async Task AbandonMovesToErrorQueue()
+        {
+            var outbox = fixture.CreateOutbox(Options(), errorQueue);
+            await CommitAsync(outbox, "give-up");
+            var id = Assert.Single((await outbox.PeekAsync(null, 10, CancellationToken.None)).Messages).Id;
+
+            Assert.True(await outbox.AbandonAsync(id, "consumer retired", CancellationToken.None));
+            Assert.False(await outbox.AbandonAsync(id, "again", CancellationToken.None));
+            Assert.False(await outbox.AbandonAsync("not-a-guid", "x", CancellationToken.None));
 
             var (message, exception) = Assert.Single(errorQueue.Failures);
-            Assert.Equal("failing", ((OutboxTestEvent)message).Payload);
-            Assert.Equal("second failure", exception.Message);
-            row = Assert.Single(await fixture.ReadRowsAsync());
+            Assert.Equal("give-up", ((OutboxTestEvent)message).Payload);
+            Assert.Contains("consumer retired", exception.Message, StringComparison.Ordinal);
+            var row = Assert.Single(await fixture.ReadRowsAsync());
             Assert.NotNull(row.ProcessedAt);
-            Assert.Contains("second failure", row.LastError, StringComparison.Ordinal);
+            Assert.Contains("consumer retired", row.LastError, StringComparison.Ordinal);
+            Assert.Equal(0, await outbox.CountAsync(CancellationToken.None));
             Assert.Empty(await ReadAndCompleteAsync(outbox));
+        }
+
+        /// <summary>When the error queue fails, an abandoned message stays pending.</summary>
+        [Fact(DisplayName = "Abandoning keeps the outbox message pending when the error queue fails")]
+        public async Task AbandonKeepsMessageWhenErrorQueueFails()
+        {
+            var failingQueue = new RecordingErrorQueue { Fail = true };
+            var outbox = fixture.CreateOutbox(Options(), failingQueue);
+            await CommitAsync(outbox, "kept");
+            var id = Assert.Single((await outbox.PeekAsync(null, 10, CancellationToken.None)).Messages).Id;
+
+            _ = await Assert.ThrowsAsync<InvalidOperationException>(() => outbox.AbandonAsync(id, "x", CancellationToken.None).AsTask());
+
+            Assert.Null(Assert.Single(await fixture.ReadRowsAsync()).ProcessedAt);
         }
 
         /// <summary>A lease left behind by a crashed reader is taken over once it expires.</summary>
@@ -175,38 +264,87 @@ namespace Polochon.Messaging.SqlServer.Tests
             Assert.Equal(2, taken.Attempt);
         }
 
-        /// <summary>A message whose lease expired on every attempt is rejected as poison, not delivered again.</summary>
-        [Fact]
-        public async Task MessageLeasedPastMaxAttempts_IsRejectedAsPoison()
+        /// <summary>A message whose lease expired on many attempts is still a valid message: handed out again, not rejected.</summary>
+        [Fact(DisplayName = "A message leased past the warning threshold is still delivered, not rejected")]
+        public async Task MessageLeasedManyTimesIsStillDelivered()
         {
-            var outbox = fixture.CreateOutbox(Options(maxAttempts: 3), errorQueue);
-            await CommitAsync(outbox, "poison");
-            _ = await fixture.ExecuteAsync($"UPDATE {SqlServerFixture.Table} SET [LeaseId] = NEWID(), [LockedUntil] = DATEADD(second, -1, SYSUTCDATETIME()), [Attempts] = 3;");
+            var outbox = fixture.CreateOutbox(Options(), errorQueue);
+            await CommitAsync(outbox, "crashes-the-reader");
+            _ = await fixture.ExecuteAsync($"UPDATE {SqlServerFixture.Table} SET [LeaseId] = NEWID(), [LockedUntil] = DATEADD(second, -1, SYSUTCDATETIME()), [Attempts] = 20;");
 
-            Assert.Empty(await ReadAndCompleteAsync(outbox));
+            var delivered = Assert.Single(await ReadAndCompleteAsync(outbox));
 
-            var (message, exception) = Assert.Single(errorQueue.Failures);
-            Assert.Equal("poison", ((OutboxTestEvent)message).Payload);
-            Assert.Contains("poison", exception.Message, StringComparison.Ordinal);
-            Assert.NotNull(Assert.Single(await fixture.ReadRowsAsync()).ProcessedAt);
+            Assert.Equal(21, delivered.Attempt);
+            Assert.Empty(errorQueue.Failures);
         }
 
-        /// <summary>A row whose type cannot be loaded is marked processed with the reason, never handed out.</summary>
-        [Fact]
-        public async Task UnreadableMessage_IsMarkedProcessed_WithTheReason()
+        /// <summary>A row whose JSON cannot be read back is sent to the error queue with its content, then marked processed with the reason.</summary>
+        [Fact(DisplayName = "An unreadable row is dead-lettered with its content, then marked processed")]
+        public async Task UnreadableRowIsDeadLettered()
         {
             var outbox = fixture.CreateOutbox(Options(), errorQueue);
             _ = await fixture.ExecuteAsync(
-                $"INSERT INTO {SqlServerFixture.Table} ([MessageId], [MessageType], [Payload], [Attempts]) VALUES (NEWID(), N'Unknown.Event, Unknown', N'null', 0);");
+                $"INSERT INTO {SqlServerFixture.Table} ([MessageId], [MessageType], [Payload], [Attempts]) VALUES (NEWID(), N'{KnownType}', N'not json', 0);");
             await CommitAsync(outbox, "readable");
 
             var read = await ReadAndCompleteAsync(outbox);
 
             Assert.Equal(["readable"], read.Select(Payload));
             Assert.Empty(errorQueue.Failures);
+            var (message, exception) = Assert.Single(errorQueue.Unreadable);
+            Assert.Equal(KnownType, message.MessageType);
+            Assert.Equal("not json", message.Content);
+            Assert.Contains(ModelBuilderExtensions.DefaultTableName, message.Source, StringComparison.Ordinal);
+            Assert.IsAssignableFrom<System.Text.Json.JsonException>(exception);
             var unreadable = (await fixture.ReadRowsAsync())[0];
             Assert.NotNull(unreadable.ProcessedAt);
-            Assert.Contains("Unknown.Event", unreadable.LastError, StringComparison.Ordinal);
+            Assert.False(string.IsNullOrEmpty(unreadable.LastError));
+        }
+
+        /// <summary>
+        /// A row whose type this process does not know (e.g. written by a newer version) stays
+        /// pending, retried after its delay - never dead-lettered.
+        /// </summary>
+        [Fact(DisplayName = "A row of an unknown type stays pending and is retried, not dead-lettered")]
+        public async Task UnknownTypeRowStaysPending()
+        {
+            var outbox = fixture.CreateOutbox(Options(), errorQueue);
+            _ = await fixture.ExecuteAsync(
+                $"INSERT INTO {SqlServerFixture.Table} ([MessageId], [MessageType], [Payload], [Attempts]) VALUES (NEWID(), N'Newer.Event, Newer', N'null', 0);");
+
+            Assert.Empty(await ReadAndCompleteAsync(outbox));
+
+            var row = Assert.Single(await fixture.ReadRowsAsync());
+            Assert.Null(row.ProcessedAt);
+            Assert.Null(row.LeaseId);
+            Assert.NotNull(row.LockedUntil);
+            Assert.Contains("Newer.Event", row.LastError, StringComparison.Ordinal);
+            Assert.Empty(errorQueue.Unreadable);
+            Assert.Empty(errorQueue.Failures);
+        }
+
+        /// <summary>When the error queue fails, an unreadable row stays pending, to be tried again later.</summary>
+        [Fact(DisplayName = "An unreadable row stays pending when the error queue fails")]
+        public async Task UnreadableRowStaysPendingWhenErrorQueueFails()
+        {
+            var failingQueue = new RecordingErrorQueue { Fail = true };
+            var outbox = fixture.CreateOutbox(Options(), failingQueue);
+            _ = await fixture.ExecuteAsync(
+                $"INSERT INTO {SqlServerFixture.Table} ([MessageId], [MessageType], [Payload], [Attempts]) VALUES (NEWID(), N'{KnownType}', N'not json', 0);");
+
+            Assert.Empty(await ReadAndCompleteAsync(outbox));
+
+            var row = Assert.Single(await fixture.ReadRowsAsync());
+            Assert.Null(row.ProcessedAt);
+            Assert.Null(row.LeaseId);
+            Assert.True(row.LockedUntil > DateTime.UtcNow.AddMinutes(4));
+
+            // Once its delay is over, it is tried again.
+            failingQueue.Fail = false;
+            _ = await fixture.ExecuteAsync($"UPDATE {SqlServerFixture.Table} SET [LockedUntil] = DATEADD(second, -1, SYSUTCDATETIME());");
+            Assert.Empty(await ReadAndCompleteAsync(outbox));
+            Assert.Single(failingQueue.Unreadable);
+            Assert.NotNull(Assert.Single(await fixture.ReadRowsAsync()).ProcessedAt);
         }
 
         /// <summary>
@@ -277,14 +415,15 @@ namespace Polochon.Messaging.SqlServer.Tests
             Assert.Equal(200, all.Distinct().Count());
         }
 
-        private static SqlServerOutboxOptions Options(int maxAttempts = 5, int cleanupBatchSize = 500, int claimBatchSize = 50, TimeSpan? idlePollInterval = null)
+        private static SqlServerOutboxOptions Options(int cleanupBatchSize = 500, int claimBatchSize = 50, TimeSpan? idlePollInterval = null)
             => new()
             {
-                MaxAttempts = maxAttempts,
                 CleanupBatchSize = cleanupBatchSize,
                 ClaimBatchSize = claimBatchSize,
                 IdlePollInterval = idlePollInterval ?? TimeSpan.Zero,
             };
+
+        private static readonly string KnownType = $"{typeof(OutboxTestEvent).FullName}, {typeof(OutboxTestEvent).Assembly.GetName().Name}";
 
         private static string Payload(OutboxMessage message) => ((OutboxTestEvent)message.Message).Payload;
 
@@ -300,13 +439,13 @@ namespace Polochon.Messaging.SqlServer.Tests
             return read;
         }
 
-        private static async Task<List<OutboxMessage>> ReadAndAbandonAsync(IOutboxReader outbox, string failure)
+        private static async Task<List<OutboxMessage>> ReadAndRetryAsync(IOutboxReader outbox, TimeSpan delay, IReadOnlyCollection<string> remaining)
         {
             var read = new List<OutboxMessage>();
             await foreach (var message in outbox.ReadPendingMessagesAsync(CancellationToken.None))
             {
                 read.Add(message);
-                await outbox.AbandonAsync(message, new InvalidOperationException(failure), CancellationToken.None);
+                await outbox.RetryLaterAsync(message, delay, remaining, CancellationToken.None);
             }
 
             return read;

@@ -1,0 +1,31 @@
+namespace Polochon.Messaging
+{
+    /// <summary>
+    /// Settings of the <see cref="EventBus"/>: how long an outbox message waits before it is
+    /// retried for the modules that did not get it. Registered by <c>AddPolochon()</c> with these
+    /// defaults; register your own instance first to change them.
+    /// </summary>
+    public sealed class EventBusOptions
+    {
+        /// <summary>
+        /// How long a message waits when a module's inbox cannot store it (see
+        /// <c>IInboxWriter.Validate</c>), e.g. while that module runs an older version of the
+        /// event's type. Must be positive. Defaults to 5 minutes.
+        /// </summary>
+        public TimeSpan InvalidForInboxRetryDelay { get; set; } = TimeSpan.FromMinutes(5);
+
+        /// <summary>
+        /// How long a message waits when writing it to a module's inbox failed (e.g. the queue was
+        /// unreachable). Must be positive. Defaults to 30 seconds.
+        /// </summary>
+        public TimeSpan DeliveryFailureRetryDelay { get; set; } = TimeSpan.FromSeconds(30);
+
+        /// <summary>Throws if a setting is out of range.</summary>
+        /// <exception cref="ArgumentOutOfRangeException">A setting is out of range.</exception>
+        internal void Validate()
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(InvalidForInboxRetryDelay, TimeSpan.Zero, nameof(InvalidForInboxRetryDelay));
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(DeliveryFailureRetryDelay, TimeSpan.Zero, nameof(DeliveryFailureRetryDelay));
+        }
+    }
+}

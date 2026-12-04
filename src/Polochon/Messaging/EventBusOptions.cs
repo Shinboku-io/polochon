@@ -20,12 +20,21 @@ namespace Polochon.Messaging
         /// </summary>
         public TimeSpan DeliveryFailureRetryDelay { get; set; } = TimeSpan.FromSeconds(30);
 
+        /// <summary>
+        /// How long a message waits when a module it is still to be delivered to is not registered
+        /// in this process, or does not handle the event's type here - e.g. a host relaying a
+        /// shared durable outbox that does not know every module, or runs an older version of it.
+        /// Must be positive. Defaults to 5 minutes.
+        /// </summary>
+        public TimeSpan UnreachableDestinationRetryDelay { get; set; } = TimeSpan.FromMinutes(5);
+
         /// <summary>Throws if a setting is out of range.</summary>
         /// <exception cref="ArgumentOutOfRangeException">A setting is out of range.</exception>
         internal void Validate()
         {
             ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(InvalidForInboxRetryDelay, TimeSpan.Zero, nameof(InvalidForInboxRetryDelay));
             ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(DeliveryFailureRetryDelay, TimeSpan.Zero, nameof(DeliveryFailureRetryDelay));
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(UnreachableDestinationRetryDelay, TimeSpan.Zero, nameof(UnreachableDestinationRetryDelay));
         }
     }
 }

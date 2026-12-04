@@ -21,6 +21,13 @@ namespace Polochon.Messaging
     /// message is completed. A message is never dropped by the bus.
     /// </para>
     /// <para>
+    /// Nor is a destination: a retried message still owed to a module this process does not
+    /// register, or that does not handle the event here, is given back for that module (after
+    /// <see cref="EventBusOptions.UnreachableDestinationRetryDelay"/>, with an error logged), never
+    /// completed. With a durable outbox relayed by several processes, every process running the
+    /// event bus must register every module - at least as a facade - and is deployed first.
+    /// </para>
+    /// <para>
     /// Only as durable as the outboxes and inboxes it relays between. With durable ones, a message
     /// is delivered at least once: integration events are immutable records, and their handlers
     /// must be idempotent.
@@ -141,10 +148,25 @@ namespace Polochon.Messaging
             var item = pending.Message;
             logger.LogDebug("Found message {MessageType} ({MessageId}) in module {Type}", item.GetType(), pending.MessageId, module.GetType());
 
-            var remaining = new List<string>();
+            var (destinations, unreachable) = Destinations(module, pending);
+            var remaining = new List<string>(unreachable);
             TimeSpan? delay = null;
 
-            foreach (var destination in Destinations(module, pending))
+            if (unreachable.Count > 0)
+            {
+                // Never dropped: with a durable outbox relayed by several hosts, "not registered
+                // here" is not "gone". Every host running the event bus must know every module.
+                logger.LogError(
+                    "Message {MessageType} ({MessageId}) of module {Module} is still to be delivered to {Destinations}, which this process does not register or which do not handle it here: every process running the event bus must register every module (at least as a facade). Retried for them in {RetryDelay}",
+                    item.GetType(),
+                    pending.MessageId,
+                    module.Name,
+                    unreachable,
+                    options.UnreachableDestinationRetryDelay);
+                delay = options.UnreachableDestinationRetryDelay;
+            }
+
+            foreach (var destination in destinations)
             {
                 // Check 2: can this module's inbox store the event? If not, it stays in the outbox
                 // for this module, e.g. until it runs a version that reads the event's type.
@@ -197,14 +219,32 @@ namespace Polochon.Messaging
         /// The modules to deliver <paramref name="pending"/> to. Check 1: only modules with a handler
         /// for the event's type - mirroring how a command or query is routed to the module owning
         /// it, except an event may have several. A retried message only goes to the modules still
-        /// to deliver to, among those still handling it.
+        /// to deliver to; those of them this process cannot deliver to (not registered, or not
+        /// handling the event here) are returned as unreachable, to be kept, never dropped.
         /// </summary>
-        private IEnumerable<IModularModule> Destinations(IModularModule source, OutboxMessage pending)
+        private (IReadOnlyList<IModularModule> Destinations, IReadOnlyList<string> Unreachable) Destinations(IModularModule source, OutboxMessage pending)
         {
-            var candidates = modules.Where(x => x != source && x.CanHandleIntegrationEvent(pending.Message));
-            return pending.Destinations is { } names
-                ? candidates.Where(x => names.Contains(x.Name, StringComparer.Ordinal))
-                : candidates;
+            if (pending.Destinations is not { } names)
+            {
+                return ([.. modules.Where(x => x != source && x.CanHandleIntegrationEvent(pending.Message))], []);
+            }
+
+            var destinations = new List<IModularModule>();
+            var unreachable = new List<string>();
+            foreach (var name in names)
+            {
+                var destination = modules.FirstOrDefault(x => x != source && string.Equals(x.Name, name, StringComparison.Ordinal));
+                if (destination is not null && destination.CanHandleIntegrationEvent(pending.Message))
+                {
+                    destinations.Add(destination);
+                }
+                else
+                {
+                    unreachable.Add(name);
+                }
+            }
+
+            return (destinations, unreachable);
         }
 
         private static TimeSpan Shortest(TimeSpan? current, TimeSpan candidate)

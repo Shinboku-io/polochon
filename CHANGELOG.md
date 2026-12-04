@@ -6,6 +6,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - Unreleased
+
+### Added
+
+- `EventBusOptions.UnreachableDestinationRetryDelay` (default 5 minutes): how long a message waits when a
+  module it is still to be delivered to is not reachable from the relaying process.
+
+### Fixed
+
+- **The event bus no longer completes a message it still owes to a module** (#39). A retried outbox
+  message whose remaining destination is not registered in the relaying process, or does not handle the
+  event there, was completed without being delivered, and nothing was logged. With a durable outbox
+  relayed by several processes, that silently lost the event for that module. The destination is now
+  kept: the message is retried for it after `UnreachableDestinationRetryDelay`, and an error is logged.
+  Every process running the event bus must register every module, at least as a facade, and be
+  deployed first. **Behavior change:** a destination that was removed for good is retried until an
+  administrator abandons the message.
+
 ## [0.8.1] - Unreleased
 
 Patch release, no API change: every package now ships a README on NuGet. Released by tagging `v0.8.1`.

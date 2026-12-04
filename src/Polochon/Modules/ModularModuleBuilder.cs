@@ -13,11 +13,15 @@ namespace Polochon.Modules
         private readonly List<Action<IServiceCollection, ModuleBase, IServiceProvider>> configurators;
         private readonly IServiceCollection hostServices;
 
-        public ModularModuleBuilder(List<Action<IServiceCollection, ModuleBase, IServiceProvider>> configurators, IServiceCollection hostServices)
+        public ModularModuleBuilder(List<Action<IServiceCollection, ModuleBase, IServiceProvider>> configurators, IServiceCollection hostServices, bool isInboxFacade = false)
         {
             this.configurators = configurators;
             this.hostServices = hostServices;
+            IsInboxFacade = isInboxFacade;
         }
+
+        /// <summary>Whether this builder was returned by <c>AddInboxFacade&lt;TModule&gt;()</c>.</summary>
+        public bool IsInboxFacade { get; }
 
         public IModularModuleBuilder<TModule> ConfigureModule(Action<IServiceCollection, TModule, IServiceProvider> configure)
         {

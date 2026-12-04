@@ -353,10 +353,39 @@ A message is never dropped silently: it leaves a queue only once delivered or ha
 
 - `CountAsync`;
 - `PeekAsync`, paged by cursor, which also shows messages waiting for a retry, with their `VisibleAt`, `LastError` and remaining destinations;
+- `GetStatisticsAsync`: the count, the oldest message, how many wait for a retry and the highest attempt;
 - `AbandonAsync(id, reason)` on an outbox or inbox, which moves the message to the error queue, then removes it;
-- `DeleteAsync(id)` on the error queue.
+- `DeleteAsync(id)`, `RequeueAsync(id, inbox)` (delivers the event to the inbox again, then deletes it) and `PurgeAsync(failedBefore)` on the error queue.
 
 `Capabilities` tells what a monitor supports: an Azure Storage Queue inbox, for instance, only gives an approximate count and its first visible messages.
+
+**Administration from a dashboard.** The same operations are queries and commands a dashboard or admin page sends through the host's `IPolochonDispatcher`. Each one names its module, and is routed to it:
+
+| Request | Result |
+|---|---|
+| `GetQueueStatisticsQuery(module)` | `ModuleQueueStatistics`: the figures of the outbox, inbox and error queue |
+| `PeekQueueMessagesQuery(module, queue, cursor, pageSize)` | a `MessagePage` of one queue |
+| `AbandonQueueMessageCommand(module, queue, id, reason)` | moves an outbox or inbox message to the error queue |
+| `DeleteErrorMessageCommand(module, id)` | deletes an error queue message |
+| `RequeueErrorMessageCommand(module, id)` | delivers an error queue message to the module's inbox again |
+| `PurgeErrorQueueCommand(module, failedBefore)` | deletes the error queue messages failed before a time, or all of them |
+
+Who may use them is the application's decision: a module rejects them all (`QueueAdministrationCodes.NotEnabled`) until it is given an `IQueueAdministrationPolicy`:
+
+```csharp
+internal sealed class OperatorsOnly(IUserIdentityProvider user) : IQueueAdministrationPolicy
+{
+    public ValueTask<IReadOnlyList<ValidationError>> ValidateAsync(IQueueAdministrationRequest request, CancellationToken cancellationToken)
+        => ValueTask.FromResult<IReadOnlyList<ValidationError>>(user.IsInRole("operator")
+            ? []
+            : [new ValidationError { Code = QueueAdministrationCodes.Forbidden, Message = "Operators only." }]);
+}
+
+services.AddModule<OrdersModule>()
+    .WithQueueAdministration<OrdersModule, OperatorsOnly>();
+```
+
+The policy is resolved in the request's scope, from the module's container, and runs after the request's own checks and before any validator or handler of the application. A command it rejects returns a failed `CommandResult` with its errors; a query it rejects throws `MessageValidationException`.
 
 **In memory.** The default queues are not durable: a restart loses them. They keep the event itself, so every event is valid for them. Their delays are set through `MemoryMessagingOptions`, registered in each module's container. They publish their backlog on each module's meter:
 
@@ -364,6 +393,23 @@ A message is never dropped silently: it leaves a queue only once delivered or ha
 - the counter `polochon.messaging.postponed`, tagged `polochon.queue`.
 
 `MemoryErrorQueue` keeps the last 1,000 messages.
+
+### Relaying to a module hosted elsewhere: inbox facades
+
+When a modular monolith runs over several processes sharing a durable outbox, every process running the event bus must be able to deliver to every module consuming its events, or it would complete messages without delivering them. Instead of hosting such a module in every process, register it as an **inbox facade** where it is not hosted:
+
+```csharp
+// In the process hosting the module:
+services.AddModule<SalesModule>()
+    .WithAzureQueueInbox(salesInbox)
+    .WithInboxProcessing();
+
+// In every other process running the event bus:
+services.AddInboxFacade<SalesModule>()
+    .WithAzureQueueInbox(salesInbox);
+```
+
+A facade knows which integration events its module handles from the handlers declared in its assemblies, without building them, and the bus writes those events to its persistent inbox like to any other destination: the outbox message is completed once the inbox has the event, and a failed write is retried for that destination only. Nothing of the module runs in that process: none of its handlers, `ConfigureAdditionalServices` or `OnInitializedAsync`, so its services, configuration and database are not needed (its constructor's dependencies still are). Its commands and queries cannot be sent to it, `WithInboxProcessing` is rejected, and a facade without a persistent inbox fails the host's startup, since an in-memory inbox would lose every event. A process registering two modules with the same name (e.g. a module and its facade) fails at startup too.
 
 ### Wiring up the unit of work
 
@@ -568,7 +614,7 @@ services.AddModule<OrdersModule>()
 - a message is never dropped: only a row that cannot be read back, or one abandoned from the monitor, goes to the error queue;
 - processed messages are deleted after `Retention` (default 1 day), during reads.
 
-The SQL Server error queue keeps invalid and abandoned messages in a table of the module's database until they are deleted from its monitor. Both check, when the module initializes, that their table is mapped in the context: a missing `AddPolochonOutbox()`/`AddPolochonErrorQueue()` fails the host's startup with how to fix it, not the first message. See the package README for every option.
+The SQL Server error queue keeps invalid and abandoned messages in a table of the module's database until they are deleted, requeued or purged from its monitor. Both check, when the module initializes, that their table is mapped in the context: a missing `AddPolochonOutbox()`/`AddPolochonErrorQueue()` fails the host's startup with how to fix it, not the first message. See the package README for every option.
 
 ## Repository layout
 

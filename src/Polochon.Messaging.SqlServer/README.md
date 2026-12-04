@@ -86,9 +86,24 @@ Positional records and records with `init` properties round-trip without any cha
 Both the outbox and the error queue support every monitor capability. Resolve them from the module (`module.GetRequiredService<IOutboxMonitor>()`, `IErrorQueueMonitor`):
 
 - `CountAsync`: pending outbox messages, or error queue rows;
+- `GetStatisticsAsync`: for the outbox, the pending count, the oldest pending message, how many are leased or waiting for a retry and the highest attempt, in one query covered by the claim index;
 - `PeekAsync(cursor, pageSize)`: messages in order, including those waiting for a retry, with their `VisibleAt`, `Attempt`, `LastError` and remaining `Destinations`;
 - `IOutboxMonitor.AbandonAsync(id, reason)`: writes the message to the error queue, then marks it processed;
-- `IErrorQueueMonitor.DeleteAsync(id)`: deletes an error queue row for good.
+- `IErrorQueueMonitor.DeleteAsync(id)`: deletes an error queue row for good;
+- `IErrorQueueMonitor.RequeueAsync(id, inbox)`: rebuilds the row's integration event (with the error queue's serializer options), writes it to the inbox, then deletes the row. A row whose type this process does not know, or whose content does not read back, stays;
+- `IErrorQueueMonitor.PurgeAsync(failedBefore)`: deletes the rows failed before a time, or all of them, in batches of 1,000.
+
+## Indexes
+
+| Index | Table | Used by |
+|---|---|---|
+| `IX_{table}_Pending` on `Sequence`, filtered on pending rows, including `LockedUntil`, `Attempts`, `CreatedAt` | outbox | claiming rows, counting and the statistics |
+| `IX_{table}_Processed` on `ProcessedAt`, filtered on processed rows | outbox | cleanup |
+| `IX_{table}_MessageId`, unique, filtered on pending rows | outbox | abandoning a message by id |
+| `IX_{table}_Id`, unique | error queue | deleting and requeueing a row by id |
+| `IX_{table}_FailedAt` | error queue | purging by failure time |
+
+Every other read goes through the primary key (`Sequence`). Upgrading from an earlier version adds or changes some of them: add a migration.
 
 ## Limits
 
@@ -97,4 +112,4 @@ Both the outbox and the error queue support every monitor capability. Resolve th
 - A message whose delivery keeps failing is retried until an operator abandons it from the monitor. Watch the outbox count and the retry logs.
 - An event type that was really removed is retried forever as an unknown type: abandon its rows from the monitor.
 - Only events committed through a `UnitOfWork` are transactional. `PublishMessageAsync` stores the event durably, but in a transaction of its own.
-- The error queue has no retention: delete its rows from the monitor once handled.
+- The error queue has no automatic retention: delete, requeue or purge its rows from the monitor once handled.

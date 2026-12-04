@@ -132,6 +132,44 @@ namespace Polochon.Messaging
             }
         }
 
+        /// <inheritdoc/>
+        /// <remarks>
+        /// Only a failed integration event can be requeued: an unreadable message has no event to
+        /// deliver (<see cref="RequeueOutcome.Unreadable"/>).
+        /// </remarks>
+        public async ValueTask<RequeueResult> RequeueAsync(string messageId, IInboxWriter inbox, CancellationToken cancellationToken)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
+            ArgumentNullException.ThrowIfNull(inbox);
+
+            Failure? failure;
+            lock (gate)
+            {
+                failure = failures.FirstOrDefault(x => x.Id == messageId);
+            }
+
+            if (failure is null)
+            {
+                return RequeueResult.NotFound;
+            }
+
+            if (failure.Message is not { } message)
+            {
+                return new RequeueResult(RequeueOutcome.Unreadable, $"Message '{messageId}' is unreadable ({failure.MessageType}): it holds no integration event to deliver.");
+            }
+
+            var validation = inbox.Validate(message);
+            if (!validation.IsValid)
+            {
+                return new RequeueResult(RequeueOutcome.RejectedByInbox, validation.Reason);
+            }
+
+            await inbox.PublishMessageAsync(message, cancellationToken);
+            _ = await DeleteAsync(messageId, cancellationToken);
+
+            return RequeueResult.Requeued;
+        }
+
         private void Add(Failure failure)
         {
             lock (gate)

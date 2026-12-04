@@ -6,7 +6,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.7.2] - Unreleased
+## [0.8.0] - 2026-12-04
+
+Minor release: modules hosted in another process can receive events through an inbox facade, and
+every module's queues can be administered from a dashboard, under a policy the application provides. The
+SQL Server queues get the indexes these paths need: add a migration. Released by tagging `v0.8.0`.
+
+### Added
+
+- **Inbox facades** (#37): `services.AddInboxFacade<TModule>()` registers a module this process does not
+  host, only relays integration events to, through its persistent inbox (e.g.
+  `.WithAzureQueueInbox(options)`). It handles the events its module's handlers handle, read from its
+  assemblies without building them; none of its services, `ConfigureAdditionalServices` or
+  `OnInitializedAsync` run. The event bus treats it like any other destination. Its commands and queries
+  fail clearly (through the host's dispatcher too), `WithInboxProcessing` is rejected, and a facade without
+  a persistent inbox fails the host's startup. `ModuleBase.IsInboxFacade` tells which is which.
+- **Queue administration**, sent through the host's `IPolochonDispatcher` and routed to the module they
+  name (`IQueueAdministrationRequest.Module`): `GetQueueStatisticsQuery`, `PeekQueueMessagesQuery`,
+  `AbandonQueueMessageCommand`, `DeleteErrorMessageCommand`, `RequeueErrorMessageCommand` and
+  `PurgeErrorQueueCommand` (`Polochon.Abstractions.Messaging.Administration`). Every module handles them
+  but rejects them all (`QueueAdministrationCodes.NotEnabled`) until it is given an
+  `IQueueAdministrationPolicy`, implemented by the application:
+  `.WithQueueAdministration<TModule, TPolicy>()`. The policy runs in the request's scope, after the
+  request's own checks and before any validator or handler of the application.
+- Monitors: `IQueueMonitor.GetStatisticsAsync` (count, oldest message, waiting messages, highest attempt),
+  `IErrorQueueMonitor.RequeueAsync` (delivers an error queue message to an inbox again, then deletes it)
+  and `IErrorQueueMonitor.PurgeAsync` (deletes the messages failed before a time, or all of them). They
+  have default implementations, so existing monitors still compile; `RequeueAsync`'s throws
+  `NotSupportedException`. The in-memory, SQL Server and Azure Storage Queue error queues implement
+  requeue; the in-memory queues and the SQL Server outbox give every statistic.
+
+### Changed
+
+- **Breaking (startup):** a host whose modules share a name now fails at startup: the event bus tells
+  destinations apart by name.
+- `ModuleBase` configures its container in `InitializeAsync` instead of its constructor, so
+  `ConfigureServices` is no longer called from a constructor. Nothing changes for modules overriding
+  `ConfigureAdditionalServices` or `OnInitializedAsync`.
+- Polochon.Messaging.SqlServer (add a migration):
+  - `AddPolochonOutbox` maps a third filtered index, `IX_{table}_MessageId` (unique, over pending rows), so
+    abandoning an outbox message seeks it by id instead of scanning the table; and `IX_{table}_Pending`
+    also includes `Attempts` and `CreatedAt`, covering the statistics query.
+  - `AddPolochonErrorQueue` maps `IX_{table}_FailedAt`, so purging by failure time does not scan the table.
+
+## [0.7.2] - 2026-12-03
 
 Patch release, no API change: every package now ships a build for .NET 11 next to .NET 10. Released by
 tagging `v0.7.2`.

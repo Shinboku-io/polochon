@@ -20,8 +20,8 @@ namespace Polochon.Abstractions.Messaging
     /// at its source.
     /// </para>
     /// <para>
-    /// Write-only by design: nothing in the kernel itself needs to read failures back - that's an
-    /// operational concern for whoever inspects the underlying queue/store.
+    /// Write-only: the kernel never reads failures back by itself. Operators read, delete, requeue
+    /// or purge them through the queue's <see cref="IErrorQueueMonitor"/>.
     /// </para>
     /// </remarks>
     public interface IErrorQueue

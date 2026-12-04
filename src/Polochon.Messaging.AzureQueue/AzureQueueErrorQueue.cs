@@ -128,6 +128,75 @@ namespace Polochon.Messaging.AzureQueue
             return true;
         }
 
+        /// <inheritdoc/>
+        /// <remarks>
+        /// Like <see cref="DeleteAsync"/>, only finds the message among the first
+        /// <see cref="AzureQueueMonitoring.MaxMessages"/> visible ones, which it hides while
+        /// requeueing it: a message it cannot requeue is made visible again at once. The event is
+        /// rebuilt from the envelope's type name and payload; an unreadable message (e.g. a
+        /// poison inbox message) has none and stays.
+        /// </remarks>
+        public async ValueTask<RequeueResult> RequeueAsync(string messageId, IInboxWriter inbox, CancellationToken cancellationToken)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
+            ArgumentNullException.ThrowIfNull(inbox);
+
+            var queue = Queue;
+            if (await AzureQueueMonitoring.TryTakeAsync(queue, messageId, cancellationToken) is not { } taken)
+            {
+                return RequeueResult.NotFound;
+            }
+
+            var requeued = false;
+            try
+            {
+                var envelope = TryRead(taken.Body.ToString());
+                if (envelope is null || Rebuild(envelope) is not { } message)
+                {
+                    return new RequeueResult(RequeueOutcome.Unreadable, $"Message '{messageId}' cannot be read back as an integration event of type '{envelope?.MessageType ?? "unknown"}' by this process.");
+                }
+
+                var validation = inbox.Validate(message);
+                if (!validation.IsValid)
+                {
+                    return new RequeueResult(RequeueOutcome.RejectedByInbox, validation.Reason);
+                }
+
+                await inbox.PublishMessageAsync(message, cancellationToken);
+                requeued = true;
+            }
+            finally
+            {
+                if (!requeued)
+                {
+                    await AzureQueueMonitoring.ReleaseAsync(queue, taken.MessageId, taken.PopReceipt);
+                }
+            }
+
+            _ = await queue.DeleteMessageAsync(taken.MessageId, taken.PopReceipt, cancellationToken);
+            logger.LogInformation("Message {MessageId} requeued from error queue {ErrorQueueName}", messageId, options.ErrorQueueName);
+
+            return RequeueResult.Requeued;
+        }
+
+        private IIntegrationEvent? Rebuild(ErrorMessageEnvelope envelope)
+        {
+            var type = Type.GetType(envelope.MessageType, throwOnError: false);
+            if (type is null || type.IsAbstract || !typeof(IIntegrationEvent).IsAssignableFrom(type) || string.IsNullOrEmpty(envelope.Payload))
+            {
+                return null;
+            }
+
+            try
+            {
+                return JsonSerializer.Deserialize(envelope.Payload, type, jsonOptions) as IIntegrationEvent;
+            }
+            catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException or ArgumentException)
+            {
+                return null;
+            }
+        }
+
         private async Task SendAsync(ErrorMessageEnvelope envelope, CancellationToken cancellationToken)
         {
             var text = JsonSerializer.Serialize(envelope, jsonOptions);

@@ -27,9 +27,9 @@ namespace Polochon.Messaging.SqlServer
         public const int MaxSourceLength = 512;
 
         /// <summary>
-        /// Maps <see cref="OutboxRecord"/> to the outbox table, with the two filtered indexes it
-        /// relies on: one over pending rows, to claim them, and one over processed rows, to delete
-        /// the ones past their retention. Call it from <c>OnModelCreating</c>, then add a migration.
+        /// Maps <see cref="OutboxRecord"/> to the outbox table, with the filtered indexes it
+        /// relies on: one over pending rows, to claim them, one over processed rows, to delete the
+        /// ones past their retention, and one over pending message ids, to abandon one. Call it from <c>OnModelCreating</c>, then add a migration.
         /// </summary>
         /// <remarks>
         /// Modules sharing a database must not share an outbox table, or each one would relay the
@@ -68,17 +68,25 @@ namespace Polochon.Messaging.SqlServer
                 _ = builder.Property(x => x.Destinations).HasColumnName(nameof(OutboxRecord.Destinations)).HasMaxLength(MaxDestinationsLength);
 
                 // Claim path: only pending rows, in relay order, with the lease expiry to skip
-                // leased ones without reading the base table.
+                // leased ones without reading the base table - and what the monitor's statistics
+                // read (creation time, attempts), so they never touch the base table either.
                 _ = builder.HasIndex(x => x.Sequence)
                     .HasDatabaseName($"IX_{tableName}_Pending")
                     .HasFilter("[ProcessedAt] IS NULL")
-                    .IncludeProperties(x => x.LockedUntil);
+                    .IncludeProperties(x => new { x.LockedUntil, x.Attempts, x.CreatedAt });
 
                 // Cleanup path: only processed rows, by age. Kept apart from the claim index so
                 // deleting old rows and claiming new ones never read the same index.
                 _ = builder.HasIndex(x => x.ProcessedAt)
                     .HasDatabaseName($"IX_{tableName}_Processed")
                     .HasFilter("[ProcessedAt] IS NOT NULL");
+
+                // Abandon path: a pending row by its message id, as monitors address it. Filtered
+                // like the claim index, so it only holds pending rows and stays small.
+                _ = builder.HasIndex(x => x.MessageId)
+                    .HasDatabaseName($"IX_{tableName}_MessageId")
+                    .HasFilter("[ProcessedAt] IS NULL")
+                    .IsUnique();
             });
 
             return modelBuilder;
@@ -86,8 +94,9 @@ namespace Polochon.Messaging.SqlServer
 
         /// <summary>
         /// Maps the error queue table (see <see cref="SqlServerErrorQueue{TContext}"/>) into the
-        /// module's <c>DbContext</c>: one row per invalid or abandoned message, kept until deleted
-        /// from its monitor. Add a migration after calling it.
+        /// module's <c>DbContext</c>: one row per invalid or abandoned message, kept until deleted,
+        /// requeued or purged from its monitor, with an index by failure time for purges. Add a
+        /// migration after calling it.
         /// </summary>
         /// <param name="modelBuilder">The model builder of the module's <c>DbContext</c>.</param>
         /// <param name="schema">The table's schema, or <c>null</c> for the model's default schema.</param>
@@ -114,6 +123,9 @@ namespace Polochon.Messaging.SqlServer
                 _ = builder.Property(x => x.Attempt).HasColumnName(nameof(ErrorRecord.Attempt));
                 _ = builder.Property(x => x.FailedAt).HasColumnName(nameof(ErrorRecord.FailedAt)).HasDefaultValueSql("SYSUTCDATETIME()");
                 _ = builder.HasIndex(x => x.Id).IsUnique().HasDatabaseName($"IX_{tableName}_Id");
+
+                // Purge path: messages that failed before a given time, without scanning the table.
+                _ = builder.HasIndex(x => x.FailedAt).HasDatabaseName($"IX_{tableName}_FailedAt");
             });
 
             return modelBuilder;

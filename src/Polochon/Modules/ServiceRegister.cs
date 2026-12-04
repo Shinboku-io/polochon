@@ -40,6 +40,53 @@ namespace Polochon.Modules
         }
 
         /// <summary>
+        /// Registers <typeparamref name="TModule"/> as an inbox facade: this process does not host the
+        /// module, it only relays to the module's persistent inbox the integration events its handlers
+        /// handle, for the process that hosts it (<see cref="AddModule{TModule}"/>) to process them.
+        /// Give the facade its persistent inbox with the returned builder, e.g.
+        /// <c>services.AddInboxFacade&lt;SalesModule&gt;().WithAzureQueueInbox(options)</c>.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// For a modular monolith split over several processes sharing a durable outbox: every process
+        /// running the event bus must be able to deliver to every module consuming its events, or it
+        /// would complete messages without delivering them. A facade answers
+        /// <see cref="IModularModule.CanHandleIntegrationEvent"/> from the handlers declared in the
+        /// module's assemblies, without building them, so the module's services, configuration and
+        /// database are not needed in this process: only its constructor's dependencies are.
+        /// </para>
+        /// <para>
+        /// The event bus treats a facade like any other destination: an event the inbox rejects, or
+        /// fails to store, is retried for that destination only. The module's commands and queries
+        /// cannot be sent to it (<see cref="InvalidOperationException"/>), its inbox is not processed
+        /// (<c>WithInboxProcessing</c> is rejected), and it fails the host's startup unless it has a
+        /// persistent inbox. Don't register the same module with <see cref="AddModule{TModule}"/> too.
+        /// </para>
+        /// </remarks>
+        /// <typeparam name="TModule">The module to relay events to.</typeparam>
+        /// <param name="services">The service collection to register with.</param>
+        /// <returns>A builder to give the facade its persistent inbox, and logging or telemetry.</returns>
+        public static IModularModuleBuilder<TModule> AddInboxFacade<TModule>(this IServiceCollection services)
+            where TModule : ModuleBase
+        {
+            var configurators = new List<Action<IServiceCollection, ModuleBase, IServiceProvider>>();
+
+            _ = services.AddSingleton<IModularModule>(sp =>
+            {
+                var module = ActivatorUtilities.CreateInstance<TModule>(sp);
+                module.AsInboxFacade();
+                foreach (var configure in configurators)
+                {
+                    module.AddConfigurator((moduleServices, configuredModule) => configure(moduleServices, configuredModule, sp));
+                }
+
+                return module;
+            });
+
+            return new ModularModuleBuilder<TModule>(configurators, services, isInboxFacade: true);
+        }
+
+        /// <summary>
         /// Hands a module its own settings object, provided by the host at registration time (e.g. bound
         /// from a configuration section), by registering it into the module's isolated container - where the
         /// host's own <c>IOptions&lt;T&gt;</c> registrations never reach. Handlers and services inside the

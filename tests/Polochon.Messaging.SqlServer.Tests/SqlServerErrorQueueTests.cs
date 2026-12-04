@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 using Xunit;
 
@@ -111,7 +112,86 @@ namespace Polochon.Messaging.SqlServer.Tests
             Assert.Equal("not json", message.Content);
         }
 
+        /// <summary>Requeueing rebuilds the stored event, writes it to the inbox, then deletes the row.</summary>
+        [Fact(DisplayName = "Requeueing an error queue row writes its event to the inbox, then deletes it")]
+        public async Task RequeueWritesEventThenDeletesRow()
+        {
+            var errorQueue = CreateErrorQueue();
+            var original = new OutboxTestEvent("again");
+            await errorQueue.PublishFailedMessageAsync(original, new InvalidOperationException("handler bug"), CancellationToken.None);
+            var id = Assert.Single((await errorQueue.PeekAsync(null, 10, CancellationToken.None)).Messages).Id;
+            var inbox = new RecordingInboxWriter();
+
+            var result = await errorQueue.RequeueAsync(id, inbox, CancellationToken.None);
+
+            Assert.Equal(RequeueResult.Requeued, result);
+            Assert.Equal(original, Assert.Single(inbox.Received));
+            Assert.Equal(0, await errorQueue.CountAsync(CancellationToken.None));
+            Assert.Equal(RequeueResult.NotFound, await errorQueue.RequeueAsync(id, inbox, CancellationToken.None));
+        }
+
+        /// <summary>A row that does not read back as an integration event, or that the inbox rejects, stays.</summary>
+        [Fact(DisplayName = "Requeueing keeps an unreadable row, or one the inbox rejects")]
+        public async Task RequeueKeepsUnreadableOrRejectedRows()
+        {
+            var errorQueue = CreateErrorQueue();
+            await errorQueue.PublishUnreadableMessageAsync(
+                new UnreadableMessage("inbox:orders", "42", "Gone.Type, Gone", "not json", 3),
+                new InvalidOperationException("Invalid envelope."),
+                CancellationToken.None);
+            await errorQueue.PublishFailedMessageAsync(new OutboxTestEvent("rejected"), new InvalidOperationException("x"), CancellationToken.None);
+            var ids = (await errorQueue.PeekAsync(null, 10, CancellationToken.None)).Messages.Select(x => x.Id).ToList();
+            var inbox = new RecordingInboxWriter { Rejects = true };
+
+            var unreadable = await errorQueue.RequeueAsync(ids[0], inbox, CancellationToken.None);
+            var rejected = await errorQueue.RequeueAsync(ids[1], inbox, CancellationToken.None);
+
+            Assert.Equal(RequeueOutcome.Unreadable, unreadable.Outcome);
+            Assert.Equal(RequeueOutcome.RejectedByInbox, rejected.Outcome);
+            Assert.Equal(RecordingInboxWriter.Reason, rejected.Reason);
+            Assert.Empty(inbox.Received);
+            Assert.Equal(2, await errorQueue.CountAsync(CancellationToken.None));
+        }
+
+        /// <summary>Purging deletes the rows failed before a time, then every row.</summary>
+        [Fact(DisplayName = "Purging the error queue deletes old rows, then every row")]
+        public async Task PurgeDeletesOldRowsThenAll()
+        {
+            var errorQueue = CreateErrorQueue();
+            await errorQueue.PublishFailedMessageAsync(new OutboxTestEvent("old"), new InvalidOperationException("x"), CancellationToken.None);
+            await errorQueue.PublishFailedMessageAsync(new OutboxTestEvent("recent"), new InvalidOperationException("x"), CancellationToken.None);
+            _ = await fixture.ExecuteAsync(
+                $"UPDATE [{OutboxTestDbContext.Schema}].[{ModelBuilderExtensions.DefaultErrorTableName}] SET [FailedAt] = DATEADD(day, -2, SYSUTCDATETIME()) WHERE [Content] LIKE N'%old%';");
+
+            var old = await errorQueue.PurgeAsync(DateTimeOffset.UtcNow.AddDays(-1), CancellationToken.None);
+            var remaining = Assert.Single((await errorQueue.PeekAsync(null, 10, CancellationToken.None)).Messages);
+            var rest = await errorQueue.PurgeAsync(null, CancellationToken.None);
+
+            Assert.Equal(1, old);
+            Assert.Contains("recent", remaining.Content, StringComparison.Ordinal);
+            Assert.Equal(1, rest);
+            Assert.Equal(0, await errorQueue.CountAsync(CancellationToken.None));
+        }
+
         private SqlServerErrorQueue<OutboxTestDbContext> CreateErrorQueue()
             => new(fixture.Services.GetRequiredService<IServiceScopeFactory>(), NullLogger<SqlServerErrorQueue<OutboxTestDbContext>>.Instance);
+
+        /// <summary>Stands in for a module's inbox: records the events written, or rejects them all.</summary>
+        private sealed class RecordingInboxWriter : IInboxWriter
+        {
+            public const string Reason = "Older version of the event type.";
+
+            public bool Rejects { get; init; }
+
+            public List<IIntegrationEvent> Received { get; } = [];
+
+            public ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
+            {
+                Received.Add(message);
+                return ValueTask.CompletedTask;
+            }
+
+            public MessageValidation Validate(IIntegrationEvent message) => Rejects ? MessageValidation.Invalid(Reason) : MessageValidation.Valid;
+        }
     }
 }

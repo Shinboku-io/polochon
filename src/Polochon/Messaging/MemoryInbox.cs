@@ -89,6 +89,9 @@ namespace Polochon.Messaging
 
         public ValueTask<long> CountAsync(CancellationToken cancellationToken) => ValueTask.FromResult((long)queue.Count);
 
+        /// <inheritdoc/>
+        public ValueTask<QueueStatistics> GetStatisticsAsync(CancellationToken cancellationToken) => ValueTask.FromResult(queue.Statistics());
+
         public ValueTask<MessagePage> PeekAsync(string? cursor, int pageSize, CancellationToken cancellationToken)
             => ValueTask.FromResult(MemoryMonitoring.Page(queue, cursor, pageSize));
 

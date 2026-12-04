@@ -43,6 +43,9 @@ namespace Polochon.Messaging.SqlServer
             this.serializerOptions = serializerOptions ?? new JsonSerializerOptions(JsonSerializerDefaults.General);
         }
 
+        /// <summary>How many rows <see cref="PurgeAsync"/> deletes per statement, so a purge never holds a long transaction.</summary>
+        public const int PurgeBatchSize = 1000;
+
         /// <inheritdoc/>
         public QueueMonitorCapabilities Capabilities => QueueMonitorCapabilities.All;
 
@@ -159,6 +162,98 @@ namespace Polochon.Messaging.SqlServer
             await using var context = await CreateContextAsync(scope, cancellationToken);
 
             return await context.Set<ErrorRecord>().Where(x => x.Id == id).ExecuteDeleteAsync(cancellationToken) > 0;
+        }
+
+        /// <inheritdoc/>
+        /// <remarks>
+        /// The event is rebuilt from the row's type name and content with this error queue's
+        /// serializer options: a row whose type this process does not know, or whose content does
+        /// not read back as that type (e.g. an unreadable outbox row), is
+        /// <see cref="RequeueOutcome.Unreadable"/> and stays.
+        /// </remarks>
+        public async ValueTask<RequeueResult> RequeueAsync(string messageId, IInboxWriter inbox, CancellationToken cancellationToken)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
+            ArgumentNullException.ThrowIfNull(inbox);
+
+            if (!Guid.TryParse(messageId, out var id))
+            {
+                return RequeueResult.NotFound;
+            }
+
+            ErrorRecord? row;
+            await using (var scope = scopeFactory.CreateAsyncScope())
+            await using (var context = await CreateContextAsync(scope, cancellationToken))
+            {
+                row = await context.Set<ErrorRecord>().AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
+            }
+
+            if (row is null)
+            {
+                return RequeueResult.NotFound;
+            }
+
+            if (Rebuild(row) is not { } message)
+            {
+                return new RequeueResult(RequeueOutcome.Unreadable, $"Message '{messageId}' cannot be read back as an integration event of type '{row.MessageType}' by this process.");
+            }
+
+            var validation = inbox.Validate(message);
+            if (!validation.IsValid)
+            {
+                return new RequeueResult(RequeueOutcome.RejectedByInbox, validation.Reason);
+            }
+
+            await inbox.PublishMessageAsync(message, cancellationToken);
+            _ = await DeleteAsync(messageId, cancellationToken);
+            logger.LogInformation("Message {MessageId} ({MessageType}) requeued from the error queue", messageId, row.MessageType);
+
+            return RequeueResult.Requeued;
+        }
+
+        /// <inheritdoc/>
+        /// <remarks>Deletes in batches of <see cref="PurgeBatchSize"/> rows, seeking them by failure time.</remarks>
+        public async ValueTask<long> PurgeAsync(DateTimeOffset? failedBefore, CancellationToken cancellationToken)
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            await using var context = await CreateContextAsync(scope, cancellationToken);
+
+            var rows = context.Set<ErrorRecord>().AsQueryable();
+            if (failedBefore is { } before)
+            {
+                var utc = before.UtcDateTime;
+                rows = rows.Where(x => x.FailedAt < utc);
+            }
+
+            long deleted = 0;
+            int batch;
+            do
+            {
+                batch = await rows.Take(PurgeBatchSize).ExecuteDeleteAsync(cancellationToken);
+                deleted += batch;
+            }
+            while (batch == PurgeBatchSize);
+
+            logger.LogInformation("{Count} messages purged from the error queue (failed before {FailedBefore})", deleted, failedBefore);
+            return deleted;
+        }
+
+        private IIntegrationEvent? Rebuild(ErrorRecord row)
+        {
+            var type = Type.GetType(row.MessageType, throwOnError: false);
+            if (type is null || type.IsAbstract || !typeof(IIntegrationEvent).IsAssignableFrom(type) || string.IsNullOrEmpty(row.Content))
+            {
+                return null;
+            }
+
+            try
+            {
+                return JsonSerializer.Deserialize(row.Content, type, serializerOptions) as IIntegrationEvent;
+            }
+            catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException or ArgumentException)
+            {
+                return null;
+            }
         }
 
         private static async Task<TContext> CreateContextAsync(AsyncServiceScope scope, CancellationToken cancellationToken)

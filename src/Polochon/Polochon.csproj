@@ -3,7 +3,12 @@
   <PropertyGroup>
     <PackageId>Polochon</PackageId>
     <Description>Core Polochon kernel: shared domain, application, and infrastructure contracts.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="../Polochon.Abstractions/Polochon.Abstractions.csproj" />

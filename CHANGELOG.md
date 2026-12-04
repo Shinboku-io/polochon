@@ -6,6 +6,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1] - Unreleased
+
+Patch release, no API change: every package now ships a README on NuGet. Released by tagging `v0.8.1`.
+
+### Added
+
+- A package README for `Polochon`, `Polochon.Abstractions`, `Polochon.Persistence.SqlServer`,
+  `Polochon.Messaging.AzureQueue`, `Polochon.Validation.FluentValidation` and `Polochon.Serilog`, which
+  NuGet reported as missing ("Readme missing"). Every package now includes one.
+
 ## [0.8.0] - 2026-12-04
 
 Minor release: modules hosted in another process can receive events through an inbox facade, and

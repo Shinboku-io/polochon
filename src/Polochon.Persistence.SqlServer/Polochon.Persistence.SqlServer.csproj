@@ -3,7 +3,12 @@
   <PropertyGroup>
     <PackageId>Polochon.Persistence.SqlServer</PackageId>
     <Description>SQL Server persistence integration for the Polochon kernel.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="../Polochon.Abstractions/Polochon.Abstractions.csproj" />

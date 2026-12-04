@@ -1,0 +1,46 @@
+# Polochon.Abstractions
+
+The contracts of the Polochon kernel, without any implementation. Reference it from a module's domain and application layers, so they depend on these interfaces and base types only, while the infrastructure layer references `Polochon` itself.
+
+## Install
+
+```sh
+dotnet add package Polochon.Abstractions
+```
+
+## What's inside
+
+| Namespace | Contents |
+|---|---|
+| `Polochon.Abstractions.CQRS` | `IQuery<T>`, `ICommand`/`ICommand<T>`, their handlers, `INotification`/`INotificationHandler<T>`, `IPipelineBehavior<,>`, `IMessageValidator<,>` and `MessageValidator<,>`, `ValidationError`, `IPolochonDispatcher` |
+| `Polochon.Abstractions.Results` | `CommandResult`, `ResultCode`, `BusinessRuleException` |
+| `Polochon.Abstractions.Domain` | `Entity<TIdentifier>`, `ValueObject`, `IDomainEvent`, `IIntegrationEvent`, `IRaiseEventOnDelete` |
+| `Polochon.Abstractions.Persistence` | `IUnitOfWork`, `IReadOnlyRepository<,>`, `IMutableRepository<,>`, specifications |
+| `Polochon.Abstractions.Modules` | `IModularModule`, `IModularModuleBuilder<TModule>` |
+| `Polochon.Abstractions.Messaging` | Outbox, inbox and error queue contracts, their monitors (`IOutboxMonitor`, `IInboxMonitor`, `IErrorQueueMonitor`), `IntegrationEventToCommandHandler<,>` |
+| `Polochon.Abstractions.Messaging.Administration` | The queue administration queries and commands, `IQueueAdministrationPolicy`, `QueueAdministrationCodes` |
+| `Polochon.Abstractions.Security` | `IUserIdentityProvider` |
+| `Polochon.Abstractions.Telemetry` | `IModuleTelemetry` |
+
+## Example
+
+```csharp
+using Polochon.Abstractions.CQRS;
+using Polochon.Abstractions.Results;
+
+public sealed record RenameItemCommand(Guid ItemId, string Name) : ICommand;
+
+public sealed class RenameItemHandler(IInventoryUnitOfWork unitOfWork) : ICommandHandler<RenameItemCommand>
+{
+    public async ValueTask<CommandResult> HandleAsync(RenameItemCommand command, CancellationToken cancellationToken = default)
+    {
+        var item = await unitOfWork.Items.GetByIdAsync(command.ItemId, cancellationToken)
+            ?? throw new BusinessRuleException(InventoryErrors.ItemNotFound);
+        item.Rename(command.Name);
+        await unitOfWork.CommitAsync(cancellationToken);
+        return CommandResult.Success();
+    }
+}
+```
+
+See the [repository's README](https://github.com/Shinboku-io/polochon#readme) for how these contracts fit together.

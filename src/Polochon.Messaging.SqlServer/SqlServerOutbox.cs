@@ -299,6 +299,23 @@ namespace Polochon.Messaging.SqlServer
         }
 
         /// <inheritdoc/>
+        /// <remarks>One query over the pending rows, covered by the claim index; dates come from the database clock.</remarks>
+        public async ValueTask<QueueStatistics> GetStatisticsAsync(CancellationToken cancellationToken)
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            await using var context = await CreateContextAsync(scope, cancellationToken);
+
+            var row = (await context.Database.SqlQueryRaw<StatisticsRow>(OutboxSql.For(context).Statistics).ToListAsync(cancellationToken)).Single();
+
+            return new QueueStatistics(
+                row.Count,
+                IsExactCount: true,
+                row.OldestCreatedAt is { } oldest ? new DateTimeOffset(DateTime.SpecifyKind(oldest, DateTimeKind.Utc)) : null,
+                row.Waiting,
+                row.MaxAttempt);
+        }
+
+        /// <inheritdoc/>
         public async ValueTask<MessagePage> PeekAsync(string? cursor, int pageSize, CancellationToken cancellationToken)
         {
             ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, 1);
@@ -666,6 +683,17 @@ namespace Polochon.Messaging.SqlServer
         }
 
         /// <summary>A row as returned by the claim statement's <c>OUTPUT</c> clause.</summary>
+        internal sealed class StatisticsRow
+        {
+            public long Count { get; set; }
+
+            public DateTime? OldestCreatedAt { get; set; }
+
+            public long Waiting { get; set; }
+
+            public int? MaxAttempt { get; set; }
+        }
+
         internal sealed class ClaimedRow
         {
             public long Sequence { get; set; }

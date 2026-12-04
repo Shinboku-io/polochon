@@ -1,5 +1,6 @@
 using System.Diagnostics.Metrics;
 using System.Globalization;
+using Polochon.Abstractions.Messaging;
 using Polochon.Abstractions.Telemetry;
 
 namespace Polochon.Messaging
@@ -212,6 +213,18 @@ namespace Polochon.Messaging
 
                 page.RemoveAt(pageSize);
                 return (page, page[^1].Sequence.ToString(CultureInfo.InvariantCulture));
+            }
+        }
+
+        /// <summary>The queue's key figures, for <see cref="IQueueMonitor.GetStatisticsAsync"/>.</summary>
+        public QueueStatistics Statistics()
+        {
+            var now = time.GetUtcNow();
+            lock (gate)
+            {
+                return entries.Count == 0
+                    ? new QueueStatistics(0, IsExactCount: true, OldestEnqueuedAt: null, Waiting: 0, MaxAttempt: null)
+                    : new QueueStatistics(entries.Count, IsExactCount: true, entries.Min(x => x.EnqueuedAt), entries.Count(x => x.VisibleAt > now), entries.Max(x => x.Attempt));
             }
         }
 

@@ -28,6 +28,25 @@ namespace Polochon.Abstractions.Messaging
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="pageSize"/> is less than 1.</exception>
         /// <exception cref="ArgumentException"><paramref name="cursor"/> was not returned by this monitor.</exception>
         ValueTask<MessagePage> PeekAsync(string? cursor, int pageSize, CancellationToken cancellationToken);
+
+        /// <summary>
+        /// The queue's key figures for a dashboard: how many messages it holds, since when the
+        /// oldest one is there, how many wait for a retry and the highest attempt number.
+        /// </summary>
+        /// <remarks>
+        /// The default implementation only gives the count (see <see cref="CountAsync"/>) and the
+        /// oldest message as the first one <see cref="PeekAsync"/> returns; queues that know more
+        /// override it.
+        /// </remarks>
+        /// <param name="cancellationToken">The cancellation token.</param>
+        /// <returns>The figures; those the queue cannot give are <c>null</c>.</returns>
+        async ValueTask<QueueStatistics> GetStatisticsAsync(CancellationToken cancellationToken)
+        {
+            var count = await CountAsync(cancellationToken).ConfigureAwait(false);
+            var first = count == 0 ? null : (await PeekAsync(null, 1, cancellationToken).ConfigureAwait(false)).Messages.FirstOrDefault();
+
+            return new QueueStatistics(count, Capabilities.HasFlag(QueueMonitorCapabilities.ExactCount), first?.EnqueuedAt, Waiting: null, MaxAttempt: null);
+        }
     }
 
     /// <summary>
@@ -74,6 +93,61 @@ namespace Polochon.Abstractions.Messaging
         /// <param name="cancellationToken">The cancellation token.</param>
         /// <returns><c>true</c> if the message was deleted; <c>false</c> if it is not in the error queue (any more).</returns>
         ValueTask<bool> DeleteAsync(string messageId, CancellationToken cancellationToken);
+
+        /// <summary>
+        /// Delivers a message of the error queue again: rebuilds the integration event it holds,
+        /// writes it to <paramref name="inbox"/>, then deletes it from the error queue. The message
+        /// stays in the error queue when it cannot be rebuilt, the inbox rejects it, or writing it
+        /// fails.
+        /// </summary>
+        /// <remarks>
+        /// At least once: if deleting it fails once it is written, it is both in the inbox and still
+        /// in the error queue - handlers being idempotent, requeueing it again is harmless. The
+        /// default implementation throws <see cref="NotSupportedException"/>.
+        /// </remarks>
+        /// <param name="messageId">The message's <see cref="MonitoredMessage.Id"/>.</param>
+        /// <param name="inbox">The inbox to write the event to, usually the module's own.</param>
+        /// <param name="cancellationToken">The cancellation token.</param>
+        /// <returns>Whether the message was requeued, and why not.</returns>
+        /// <exception cref="NotSupportedException">This error queue cannot requeue its messages.</exception>
+        ValueTask<RequeueResult> RequeueAsync(string messageId, IInboxWriter inbox, CancellationToken cancellationToken)
+            => throw new NotSupportedException($"{GetType().Name} cannot requeue its messages.");
+
+        /// <summary>
+        /// Deletes for good every message of the error queue that failed before
+        /// <paramref name="failedBefore"/>, or every message when it is <c>null</c>.
+        /// </summary>
+        /// <remarks>
+        /// The default implementation pages from the start of the queue with <see cref="IQueueMonitor.PeekAsync"/>
+        /// and deletes the matching messages one by one, until a page has none left; queues that
+        /// can delete in bulk override it.
+        /// </remarks>
+        /// <param name="failedBefore">Only delete messages that failed before this time; <c>null</c> for all of them.</param>
+        /// <param name="cancellationToken">The cancellation token.</param>
+        /// <returns>How many messages were deleted.</returns>
+        async ValueTask<long> PurgeAsync(DateTimeOffset? failedBefore, CancellationToken cancellationToken)
+        {
+            const int PageSize = 100;
+            long deleted = 0;
+            while (true)
+            {
+                var page = await PeekAsync(null, PageSize, cancellationToken).ConfigureAwait(false);
+                var deletedFromPage = 0;
+                foreach (var message in page.Messages.Where(x => failedBefore is null || x.EnqueuedAt < failedBefore))
+                {
+                    if (await DeleteAsync(message.Id, cancellationToken).ConfigureAwait(false))
+                    {
+                        deletedFromPage++;
+                    }
+                }
+
+                deleted += deletedFromPage;
+                if (deletedFromPage == 0)
+                {
+                    return deleted;
+                }
+            }
+        }
     }
 
     /// <summary>What an <see cref="IQueueMonitor"/> can provide.</summary>
@@ -97,6 +171,42 @@ namespace Polochon.Abstractions.Messaging
 
         /// <summary>Everything above.</summary>
         All = ExactCount | PeekAll | PeekWaiting | AbandonAny,
+    }
+
+    /// <summary>The key figures of a queue - see <see cref="IQueueMonitor.GetStatisticsAsync"/>.</summary>
+    /// <param name="Count">How many messages the queue holds, readable or waiting for a retry.</param>
+    /// <param name="IsExactCount">Whether <paramref name="Count"/> is exact rather than approximate.</param>
+    /// <param name="OldestEnqueuedAt">When the oldest message was queued; <c>null</c> when the queue is empty or cannot tell.</param>
+    /// <param name="Waiting">How many messages wait for a retry or are being handled; <c>null</c> when the queue cannot tell.</param>
+    /// <param name="MaxAttempt">The highest attempt number among the messages; <c>null</c> when the queue is empty or cannot tell.</param>
+    public sealed record QueueStatistics(long Count, bool IsExactCount, DateTimeOffset? OldestEnqueuedAt, long? Waiting, int? MaxAttempt);
+
+    /// <summary>What <see cref="IErrorQueueMonitor.RequeueAsync"/> did with a message.</summary>
+    public enum RequeueOutcome
+    {
+        /// <summary>The event was written to the inbox and deleted from the error queue.</summary>
+        Requeued,
+
+        /// <summary>No message has this id in the error queue (any more).</summary>
+        NotFound,
+
+        /// <summary>The message cannot be rebuilt as an integration event (unknown type, unreadable content); it stays.</summary>
+        Unreadable,
+
+        /// <summary>The inbox cannot store the event (see <see cref="IInboxWriter.Validate"/>); it stays.</summary>
+        RejectedByInbox,
+    }
+
+    /// <summary>The outcome of <see cref="IErrorQueueMonitor.RequeueAsync"/>.</summary>
+    /// <param name="Outcome">What was done with the message.</param>
+    /// <param name="Reason">Why it was not requeued; <c>null</c> when it was.</param>
+    public sealed record RequeueResult(RequeueOutcome Outcome, string? Reason = null)
+    {
+        /// <summary>The message was requeued.</summary>
+        public static RequeueResult Requeued { get; } = new(RequeueOutcome.Requeued);
+
+        /// <summary>The message is not in the error queue.</summary>
+        public static RequeueResult NotFound { get; } = new(RequeueOutcome.NotFound);
     }
 
     /// <summary>A page of messages read by <see cref="IQueueMonitor.PeekAsync"/>.</summary>

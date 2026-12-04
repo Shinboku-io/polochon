@@ -460,6 +460,44 @@ namespace Polochon.Messaging.AzureQueue.Tests
             Assert.Empty(ErrorQueue.Remaining);
         }
 
+        /// <summary>Requeueing rebuilds the failed event, writes it to the inbox, then deletes it from the error queue.</summary>
+        [Fact(DisplayName = "Requeueing an error queue message writes its event to the inbox, then deletes it")]
+        public async Task RequeueWritesEventThenDeletes()
+        {
+            var original = new TestIntegrationEvent("again");
+            await errorQueue.PublishFailedMessageAsync(original, new InvalidOperationException("handler bug"), CancellationToken.None);
+            var id = Assert.Single((await errorQueue.PeekAsync(null, 10, CancellationToken.None)).Messages).Id;
+            var inbox = new RecordingInboxWriter();
+
+            var result = await errorQueue.RequeueAsync(id, inbox, CancellationToken.None);
+
+            // Compared like a delivered event: the queue's dates keep 6 fractional digits of the 7.
+            var requeued = Assert.IsType<TestIntegrationEvent>(Assert.Single(inbox.Received));
+            Assert.Equal(RequeueResult.Requeued, result);
+            Assert.Equal(original.Payload, requeued.Payload);
+            Assert.Equal(original.Id, requeued.Id);
+            Assert.Empty(ErrorQueue.Remaining);
+            Assert.Equal(RequeueResult.NotFound, await errorQueue.RequeueAsync(id, inbox, CancellationToken.None));
+        }
+
+        /// <summary>A message the inbox rejects, or that holds no event, stays and is visible again at once.</summary>
+        [Fact(DisplayName = "Requeueing keeps an unreadable message, or one the inbox rejects, visible in the error queue")]
+        public async Task RequeueKeepsUnreadableOrRejectedMessages()
+        {
+            await errorQueue.PublishUnreadableMessageAsync(new UnreadableMessage("inbox", "42", "Gone.Type, Gone", "not json", 3), new InvalidOperationException("x"), CancellationToken.None);
+            await errorQueue.PublishFailedMessageAsync(new TestIntegrationEvent("rejected"), new InvalidOperationException("x"), CancellationToken.None);
+            var ids = (await errorQueue.PeekAsync(null, 10, CancellationToken.None)).Messages.Select(x => x.Id).ToList();
+            var inbox = new RecordingInboxWriter { Rejects = true };
+
+            var unreadable = await errorQueue.RequeueAsync(ids[0], inbox, CancellationToken.None);
+            var rejected = await errorQueue.RequeueAsync(ids[1], inbox, CancellationToken.None);
+
+            Assert.Equal(RequeueOutcome.Unreadable, unreadable.Outcome);
+            Assert.Equal(RequeueOutcome.RejectedByInbox, rejected.Outcome);
+            Assert.Empty(inbox.Received);
+            Assert.Equal(2, (await errorQueue.PeekAsync(null, 10, CancellationToken.None)).Messages.Count);
+        }
+
         /// <summary>Invalid options are refused.</summary>
         [Fact(DisplayName = "Invalid options are rejected")]
         public void InvalidOptionsAreRejected()
@@ -548,6 +586,23 @@ namespace Polochon.Messaging.AzureQueue.Tests
 
             /// <summary>Creates the event with <paramref name="secret"/>.</summary>
             public static LossyEvent With(string secret) => new() { Secret = secret };
+        }
+
+        /// <summary>Stands in for a module's inbox: records the events written, or rejects them all.</summary>
+        private sealed class RecordingInboxWriter : IInboxWriter
+        {
+            public bool Rejects { get; init; }
+
+            public List<IIntegrationEvent> Received { get; } = [];
+
+            public ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
+            {
+                Received.Add(message);
+                return ValueTask.CompletedTask;
+            }
+
+            public MessageValidation Validate(IIntegrationEvent message)
+                => Rejects ? MessageValidation.Invalid("Older version of the event type.") : MessageValidation.Valid;
         }
 
         /// <summary>The integration event these tests send.</summary>

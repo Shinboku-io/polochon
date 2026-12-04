@@ -54,6 +54,15 @@ namespace Polochon.Messaging.SqlServer
                 WHERE [MessageId] = @messageId AND [ProcessedAt] IS NULL;
                 """;
 
+            Statistics = $"""
+                SELECT COUNT_BIG(*) AS [Count],
+                       MIN([CreatedAt]) AS [OldestCreatedAt],
+                       COUNT_BIG(CASE WHEN [LockedUntil] > SYSUTCDATETIME() THEN 1 END) AS [Waiting],
+                       MAX([Attempts]) AS [MaxAttempt]
+                FROM {table}
+                WHERE [ProcessedAt] IS NULL;
+                """;
+
             Cleanup = $"""
                 DELETE TOP (@batch) FROM {table} WITH (READPAST, ROWLOCK)
                 WHERE [ProcessedAt] < DATEADD(second, -@retentionSeconds, SYSUTCDATETIME());
@@ -79,6 +88,12 @@ namespace Polochon.Messaging.SqlServer
 
         /// <summary>Marks the pending row <c>@messageId</c> processed with <c>@error</c>, whoever leases it.</summary>
         public string Abandon { get; }
+
+        /// <summary>
+        /// Counts the pending rows, with the oldest one's creation time, how many are leased or
+        /// waiting for a retry, and the highest attempt number: read from the claim index alone.
+        /// </summary>
+        public string Statistics { get; }
 
         /// <summary>Deletes up to <c>@batch</c> rows processed more than <c>@retentionSeconds</c> ago.</summary>
         public string Cleanup { get; }

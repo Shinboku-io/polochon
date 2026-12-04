@@ -211,6 +211,79 @@ namespace Polochon.Messaging.SqlServer.Tests
             Assert.Null(second.NextCursor);
         }
 
+        /// <summary>The statistics count pending rows only, with waiting ones, the oldest and the highest attempt.</summary>
+        [Fact(DisplayName = "The outbox statistics count pending messages, waiting ones and the highest attempt")]
+        public async Task StatisticsCountPendingMessages()
+        {
+            var outbox = fixture.CreateOutbox(Options(), errorQueue);
+            Assert.Equal(new QueueStatistics(0, true, null, 0, null), await outbox.GetStatisticsAsync(CancellationToken.None));
+            await CommitAsync(outbox, "waiting", "readable", "done");
+            await foreach (var pending in outbox.ReadPendingMessagesAsync(CancellationToken.None))
+            {
+                if (Payload(pending) == "waiting")
+                {
+                    await outbox.RetryLaterAsync(pending, TimeSpan.FromMinutes(5), ["billing"], CancellationToken.None);
+                }
+                else if (Payload(pending) == "done")
+                {
+                    await outbox.CompleteAsync(pending, CancellationToken.None);
+                }
+            }
+
+            var statistics = await outbox.GetStatisticsAsync(CancellationToken.None);
+
+            Assert.Equal(2, statistics.Count);
+            Assert.True(statistics.IsExactCount);
+            Assert.Equal(1, statistics.Waiting);
+            Assert.Equal(1, statistics.MaxAttempt);
+            Assert.NotNull(statistics.OldestEnqueuedAt);
+            Assert.True(statistics.OldestEnqueuedAt > DateTimeOffset.UtcNow.AddMinutes(-5));
+        }
+
+        /// <summary>
+        /// The mapped table gets its claim, cleanup and abandon indexes, each filtered to the rows
+        /// that path reads, so none of them scans the whole outbox.
+        /// </summary>
+        [Fact(DisplayName = "The outbox and error queue tables are created with their indexes")]
+        public async Task OutboxTable_HasItsFilteredIndexes()
+        {
+            await using var context = await fixture.CreateContextAsync();
+            var indexes = await context.Database.SqlQueryRaw<OutboxIndex>(
+                    $"""
+                    SELECT i.[name] AS [Name], i.[is_unique] AS [IsUnique], i.[filter_definition] AS [Filter]
+                    FROM sys.indexes i
+                    WHERE i.[object_id] = OBJECT_ID(N'{SqlServerFixture.Table}') AND i.[is_primary_key] = 0
+                    """)
+                .ToListAsync();
+
+            var table = ModelBuilderExtensions.DefaultTableName;
+            Assert.Equal([$"IX_{table}_MessageId", $"IX_{table}_Pending", $"IX_{table}_Processed"], indexes.Select(x => x.Name).Order(StringComparer.Ordinal));
+            var abandon = indexes.Single(x => x.Name == $"IX_{table}_MessageId");
+            Assert.True(abandon.IsUnique);
+            Assert.Equal("([ProcessedAt] IS NULL)", abandon.Filter);
+            Assert.Equal("([ProcessedAt] IS NULL)", indexes.Single(x => x.Name == $"IX_{table}_Pending").Filter);
+            Assert.Equal("([ProcessedAt] IS NOT NULL)", indexes.Single(x => x.Name == $"IX_{table}_Processed").Filter);
+
+            // The claim index covers the statistics query too.
+            var included = await context.Database.SqlQueryRaw<string>(
+                    $"""
+                    SELECT c.[name] AS [Value]
+                    FROM sys.indexes i
+                    JOIN sys.index_columns ic ON ic.[object_id] = i.[object_id] AND ic.[index_id] = i.[index_id]
+                    JOIN sys.columns c ON c.[object_id] = ic.[object_id] AND c.[column_id] = ic.[column_id]
+                    WHERE i.[object_id] = OBJECT_ID(N'{SqlServerFixture.Table}') AND i.[name] = N'IX_{table}_Pending' AND ic.[is_included_column] = 1
+                    """)
+                .ToListAsync();
+            Assert.Equal(["Attempts", "CreatedAt", "LockedUntil"], included.Order(StringComparer.Ordinal));
+
+            // The error queue is purged by failure time.
+            var errorTable = ModelBuilderExtensions.DefaultErrorTableName;
+            var errorIndexes = await context.Database.SqlQueryRaw<string>(
+                    $"SELECT [name] AS [Value] FROM sys.indexes WHERE [object_id] = OBJECT_ID(N'[{OutboxTestDbContext.Schema}].[{errorTable}]') AND [is_primary_key] = 0")
+                .ToListAsync();
+            Assert.Equal([$"IX_{errorTable}_FailedAt", $"IX_{errorTable}_Id"], errorIndexes.Order(StringComparer.Ordinal));
+        }
+
         /// <summary>Abandoning from the monitor writes the message to the error queue, then marks it processed.</summary>
         [Fact(DisplayName = "Abandoning an outbox message moves it to the error queue, then marks it processed")]
         public async Task AbandonMovesToErrorQueue()
@@ -469,5 +542,7 @@ namespace Polochon.Messaging.SqlServer.Tests
             _ = unitOfWork.Context.Aggregates.Add(aggregate);
             await unitOfWork.CommitAsync();
         }
+
+        private sealed record OutboxIndex(string Name, bool IsUnique, string? Filter);
     }
 }

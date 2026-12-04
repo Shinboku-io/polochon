@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `EventBusOptions.UnreachableDestinationRetryDelay` (default 5 minutes): how long a message waits when a
   module it is still to be delivered to is not reachable from the relaying process.
+- A package README for `Polochon`, `Polochon.Abstractions`, `Polochon.Persistence.SqlServer`,
+  `Polochon.Messaging.AzureQueue`, `Polochon.Validation.FluentValidation` and `Polochon.Serilog`, which
+  NuGet reported as missing ("Readme missing"). Every package now includes one. Planned as 0.8.1, never
+  released on its own.
 
 ### Fixed
 
@@ -23,16 +27,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Every process running the event bus must register every module, at least as a facade, and be
   deployed first. **Behavior change:** a destination that was removed for good is retried until an
   administrator abandons the message.
-
-## [0.8.1] - Unreleased
-
-Patch release, no API change: every package now ships a README on NuGet. Released by tagging `v0.8.1`.
-
-### Added
-
-- A package README for `Polochon`, `Polochon.Abstractions`, `Polochon.Persistence.SqlServer`,
-  `Polochon.Messaging.AzureQueue`, `Polochon.Validation.FluentValidation` and `Polochon.Serilog`, which
-  NuGet reported as missing ("Readme missing"). Every package now includes one.
 
 ## [0.8.0] - 2026-12-04
 

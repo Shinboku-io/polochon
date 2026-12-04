@@ -3,16 +3,19 @@ using Polochon.Abstractions.Domain;
 namespace Polochon.Abstractions.Messaging
 {
     /// <summary>
-    /// Destination for an invalid message - the "dead letter" counterpart to <see cref="IInbox"/>.
-    /// Every module gets a default, in-memory implementation out of the box (see
-    /// <c>MemoryErrorQueue</c>), so an invalid message is recorded instead of silently dropped,
-    /// even without opting into a persistent inbox like an Azure Storage Queue-backed one.
+    /// The poison queue of a module's inbox: where an inbound message the module cannot handle
+    /// goes - the "dead letter" counterpart to <see cref="IInbox"/>. It comes with the inbox: the
+    /// in-memory inbox has an in-memory one (see <c>MemoryPoisonQueue</c>), a durable inbox a
+    /// durable one, so a poison message is recorded instead of silently dropped. (Messages the
+    /// module's outbox cannot relay go to the outbox's own error queue, see
+    /// <see cref="IOutboxMonitor.ErrorQueue"/>.)
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Only invalid messages belong here: one that cannot be read back, or whose handling says it
-    /// is invalid (see <see cref="PoisonMessageException.IsPoison"/>). A valid message that failed
-    /// is retried from where it is, never dead-lettered.
+    /// Only messages that cannot be handled belong here: one that cannot be read back, one whose
+    /// handling says it is invalid (see <see cref="PoisonMessageException.IsPoison"/>), or one an
+    /// operator abandoned. A valid message that failed is retried from where it is, never
+    /// dead-lettered.
     /// </para>
     /// <para>
     /// A message is removed from its source only once it is written here: an implementation must
@@ -21,10 +24,10 @@ namespace Polochon.Abstractions.Messaging
     /// </para>
     /// <para>
     /// Write-only: the kernel never reads failures back by itself. Operators read, delete, requeue
-    /// or purge them through the queue's <see cref="IErrorQueueMonitor"/>.
+    /// or purge them through the queue's <see cref="IPoisonQueueMonitor"/>.
     /// </para>
     /// </remarks>
-    public interface IErrorQueue
+    public interface IPoisonQueue
     {
         /// <summary>
         /// Records that <paramref name="message"/> is invalid, with <paramref name="exception"/>

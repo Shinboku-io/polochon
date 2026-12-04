@@ -16,13 +16,13 @@ namespace Polochon.Messaging.SqlServer
     public static class ServiceRegister
     {
         /// <summary>
-        /// Swaps this module's default in-memory <see cref="IOutbox"/> for a
-        /// <see cref="SqlServerOutbox{TContext}"/> stored in <typeparamref name="TContext"/>'s
-        /// database. Queues a callback (via <see cref="IModularModuleBuilder{TModule}.ConfigureModule"/>)
+        /// Swaps this module's default in-memory <see cref="IOutbox"/> and its error queue for a
+        /// <see cref="SqlServerOutbox{TContext}"/> and its <see cref="SqlServerOutboxErrorQueue{TContext}"/>,
+        /// both stored in <typeparamref name="TContext"/>'s database. Queues a callback (via <see cref="IModularModuleBuilder{TModule}.ConfigureModule"/>)
         /// that runs after the module's own default registration, so it always wins.
         /// </summary>
         /// <remarks>
-        /// <typeparamref name="TContext"/> must map the outbox table: call
+        /// <typeparamref name="TContext"/> must map the outbox and its error queue tables: call
         /// <see cref="ModelBuilderExtensions.AddPolochonOutbox"/> in its <c>OnModelCreating</c> and add
         /// a migration. The module's <c>UnitOfWork&lt;TContext&gt;</c> then saves integration events
         /// in the same transaction as its changes, and the event bus relays them at least once. The
@@ -57,35 +57,36 @@ namespace Polochon.Messaging.SqlServer
                 services.AddSingleton(sp => new SqlServerOutbox<TContext>(
                     sp.GetRequiredService<IServiceScopeFactory>(),
                     effectiveOptions,
-                    sp.GetRequiredService<IErrorQueue>(),
                     sp.GetRequiredService<ILogger<SqlServerOutbox<TContext>>>(),
                     sp.GetService<TimeProvider>()));
                 services.AddSingleton<IOutbox>(sp => sp.GetRequiredService<SqlServerOutbox<TContext>>());
                 services.AddSingleton<IOutboxWriter>(sp => sp.GetRequiredService<SqlServerOutbox<TContext>>());
                 services.AddSingleton<IOutboxReader>(sp => sp.GetRequiredService<SqlServerOutbox<TContext>>());
                 services.AddSingleton<IModuleStartupCheck>(new TableMappingCheck<TContext, OutboxRecord>("outbox", nameof(ModelBuilderExtensions.AddPolochonOutbox)));
+                services.AddSingleton<IModuleStartupCheck>(new TableMappingCheck<TContext, OutboxErrorRecord>("outbox error queue", nameof(ModelBuilderExtensions.AddPolochonOutbox)));
             });
         }
 
         /// <summary>
-        /// Swaps this module's error queue for a <see cref="SqlServerErrorQueue{TContext}"/> stored
-        /// in <typeparamref name="TContext"/>'s database, so invalid and abandoned messages survive a
-        /// restart and can be inspected and deleted through <see cref="IErrorQueueMonitor"/>.
+        /// Swaps this module's poison queue (the one its inbox came with) for a
+        /// <see cref="SqlServerPoisonQueue{TContext}"/> stored in <typeparamref name="TContext"/>'s
+        /// database, so the inbox messages the module could not handle survive a restart and can be
+        /// inspected, requeued and deleted through <see cref="IPoisonQueueMonitor"/>.
         /// </summary>
         /// <remarks>
-        /// <typeparamref name="TContext"/> must map the error queue table: call
-        /// <see cref="ModelBuilderExtensions.AddPolochonErrorQueue"/> in its <c>OnModelCreating</c>
+        /// <typeparamref name="TContext"/> must map the poison queue table: call
+        /// <see cref="ModelBuilderExtensions.AddPolochonPoisonQueue"/> in its <c>OnModelCreating</c>
         /// and add a migration; the mapping is checked when the module initializes. Call it after any
-        /// other registration replacing the error queue (e.g.
-        /// <c>WithAzureQueueInbox</c>, whose inbox also serves as error queue): the last one wins.
+        /// other registration replacing the poison queue (e.g. <c>WithAzureQueueInbox</c>, whose
+        /// inbox comes with an Azure poison queue): the last one wins.
         /// </remarks>
         /// <typeparam name="TModule">The module type this builder was created for.</typeparam>
-        /// <typeparam name="TContext">The module's EF Core context, which maps the error queue table.</typeparam>
+        /// <typeparam name="TContext">The module's EF Core context, which maps the poison queue table.</typeparam>
         /// <param name="builder">The module builder to configure.</param>
         /// <param name="serializerOptions">How integration events are serialized into the table, or <c>null</c> for <see cref="System.Text.Json.JsonSerializerDefaults.General"/>.</param>
         /// <returns>The same builder, for chaining.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <c>null</c>.</exception>
-        public static IModularModuleBuilder<TModule> WithSqlServerErrorQueue<TModule, TContext>(
+        public static IModularModuleBuilder<TModule> WithSqlServerPoisonQueue<TModule, TContext>(
             this IModularModuleBuilder<TModule> builder,
             System.Text.Json.JsonSerializerOptions? serializerOptions = null)
             where TModule : IModularModule
@@ -95,14 +96,14 @@ namespace Polochon.Messaging.SqlServer
 
             return builder.ConfigureModule((services, _, _) =>
             {
-                services.RemoveAll<IErrorQueue>();
+                services.RemoveAll<IPoisonQueue>();
 
-                services.AddSingleton(sp => new SqlServerErrorQueue<TContext>(
+                services.AddSingleton(sp => new SqlServerPoisonQueue<TContext>(
                     sp.GetRequiredService<IServiceScopeFactory>(),
-                    sp.GetRequiredService<ILogger<SqlServerErrorQueue<TContext>>>(),
+                    sp.GetRequiredService<ILogger<SqlServerPoisonQueue<TContext>>>(),
                     serializerOptions));
-                services.AddSingleton<IErrorQueue>(sp => sp.GetRequiredService<SqlServerErrorQueue<TContext>>());
-                services.AddSingleton<IModuleStartupCheck>(new TableMappingCheck<TContext, ErrorRecord>("error queue", nameof(ModelBuilderExtensions.AddPolochonErrorQueue)));
+                services.AddSingleton<IPoisonQueue>(sp => sp.GetRequiredService<SqlServerPoisonQueue<TContext>>());
+                services.AddSingleton<IModuleStartupCheck>(new TableMappingCheck<TContext, PoisonRecord>("poison queue", nameof(ModelBuilderExtensions.AddPolochonPoisonQueue)));
             });
         }
     }

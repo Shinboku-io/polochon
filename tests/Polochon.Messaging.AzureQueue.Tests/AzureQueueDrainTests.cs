@@ -27,7 +27,7 @@ namespace Polochon.Messaging.AzureQueue.Tests
         {
             QueueEndpoint = "https://fake.queue.core.windows.net",
             InboxQueueName = "drain-inbox",
-            ErrorQueueName = "drain-errors",
+            PoisonQueueName = "drain-errors",
             VisibilityTimeout = VisibilityTimeout,
         };
 
@@ -59,7 +59,7 @@ namespace Polochon.Messaging.AzureQueue.Tests
             }
 
             Assert.Equal([10L], factory.GetProxy(options.InboxQueueName).DequeueCounts);
-            Assert.Empty(factory.GetProxy(options.ErrorQueueName).SentMessages);
+            Assert.Empty(factory.GetProxy(options.PoisonQueueName).SentMessages);
         }
 
         /// <summary>A handler throwing <see cref="PoisonMessageException"/> gets the message dead-lettered, then deleted.</summary>
@@ -76,7 +76,7 @@ namespace Polochon.Messaging.AzureQueue.Tests
             Assert.Equal(new Polochon.Messaging.InboxDrainResult(2, 1) { DeadLettered = 1 }, result);
             Assert.Null(result.Error);
             Assert.Empty(factory.GetProxy(options.InboxQueueName).Remaining);
-            var error = Assert.Single(factory.GetProxy(options.ErrorQueueName).SentMessages);
+            var error = Assert.Single(factory.GetProxy(options.PoisonQueueName).SentMessages);
             Assert.Contains(DrainEvent.Poison, error, StringComparison.Ordinal);
             Assert.Equal(["fine"], module.GetRequiredService<DrainRecorder>().Handled);
         }
@@ -88,7 +88,7 @@ namespace Polochon.Messaging.AzureQueue.Tests
             await using var provider = BuildServices();
             var module = await StartModuleAsync(provider);
             await module.GetRequiredService<IInboxWriter>().PublishMessageAsync(new DrainEvent(DrainEvent.Poison), CancellationToken.None);
-            factory.GetProxy(options.ErrorQueueName).SendFailure = new InvalidOperationException("Error queue down.");
+            factory.GetProxy(options.PoisonQueueName).SendFailure = new InvalidOperationException("Error queue down.");
 
             var result = await module.ProcessInboxAsync();
 

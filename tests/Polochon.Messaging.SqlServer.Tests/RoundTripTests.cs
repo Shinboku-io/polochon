@@ -99,7 +99,6 @@ namespace Polochon.Messaging.SqlServer.Tests
             => new(
                 provider.GetRequiredService<IServiceScopeFactory>(),
                 new SqlServerOutboxOptions { IncludePayloadInValidationErrors = includePayload },
-                new RecordingErrorQueue(),
                 NullLogger<SqlServerOutbox<OutboxTestDbContext>>.Instance);
 
         private async Task CommitAsync(IIntegrationEvent integrationEvent)

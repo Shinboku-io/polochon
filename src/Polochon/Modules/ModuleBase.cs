@@ -140,7 +140,7 @@ namespace Polochon.Modules
         /// Reads this module's inbox until it is empty, handling every integration event exactly as
         /// an <see cref="InboxProcessor"/> would - each in a DI scope of its own, as the system
         /// identity - then returns. An invalid message (see <see cref="PoisonMessageException.IsPoison"/>)
-        /// is moved to the module's <see cref="IErrorQueue"/>; a valid one whose handling fails stays
+        /// is moved to the module's <see cref="IPoisonQueue"/>; a valid one whose handling fails stays
         /// in the inbox, to be retried by a later drain. The drain stops after
         /// <see cref="InboxProcessingOptions.DefaultMaxConsecutiveFailures"/> such failures in a row.
         /// </summary>
@@ -151,7 +151,7 @@ namespace Polochon.Modules
         /// polling it. Call it once the module is initialized (after the host has started), and use
         /// <c>DrainInboxAsync&lt;TModule&gt;()</c> on the host's services to also relay the
         /// integration events those messages raised before the process exits. Does not throw when a
-        /// handler, the inbox or the error queue fails; check <see cref="InboxDrainResult.Error"/>
+        /// handler, the inbox or the poison queue fails; check <see cref="InboxDrainResult.Error"/>
         /// (the first failure that left a message in the inbox) and <see cref="InboxDrainResult.Failed"/> instead.
         /// </remarks>
         /// <param name="cancellationToken">Stops the drain between two messages; a message already being handled is finished.</param>

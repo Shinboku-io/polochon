@@ -137,7 +137,7 @@ namespace Polochon.Tests.Messaging
         /// <summary>
         /// When the mapped command's handler throws, the event is valid, so the failure is the
         /// process's: the message stays in the inbox, hidden until its retry delay passes, and is
-        /// never routed to the module's <see cref="IErrorQueue"/>.
+        /// never routed to the module's <see cref="IPoisonQueue"/>.
         /// </summary>
         [Fact(DisplayName = "A failing valid message stays in the inbox for a later retry and is never sent to the error queue")]
         public async Task FailingValidMessageIsRetriedNotDeadLettered()
@@ -154,7 +154,7 @@ namespace Polochon.Tests.Messaging
             await Task.Delay(300);
             await processor.StopAsync(CancellationToken.None);
 
-            Assert.Empty(((MemoryErrorQueue)module.GetRequiredService<IErrorQueue>()).Failures);
+            Assert.Empty(((MemoryPoisonQueue)module.GetRequiredService<IPoisonQueue>()).Failures);
 
             // Still in the inbox, hidden until its retry delay passes, with the reason.
             var waiting = Assert.Single((await module.GetRequiredService<IInboxMonitor>().PeekAsync(null, 10, CancellationToken.None)).Messages);
@@ -412,7 +412,7 @@ namespace Polochon.Tests.Messaging
             private readonly MemoryInbox inner;
             private int readCount;
 
-            public CountingInbox(IErrorQueue errorQueue, MemoryMessagingOptions options)
+            public CountingInbox(IPoisonQueue errorQueue, MemoryMessagingOptions options)
             {
                 inner = new MemoryInbox(errorQueue, options);
             }

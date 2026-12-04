@@ -84,10 +84,11 @@ namespace Polochon.Messaging
 
         public DateTimeOffset Now => time.GetUtcNow();
 
-        public Entry Enqueue(T item)
+        /// <summary>Queues <paramref name="item"/>, readable at once, for <paramref name="destinations"/> when given.</summary>
+        public Entry Enqueue(T item, IReadOnlyCollection<string>? destinations = null)
         {
             var now = time.GetUtcNow();
-            var entry = new Entry(Guid.CreateVersion7().ToString(), item, now) { VisibleAt = now };
+            var entry = new Entry(Guid.CreateVersion7().ToString(), item, now) { VisibleAt = now, Destinations = destinations };
             lock (gate)
             {
                 entry.Sequence = ++lastSequence;
@@ -189,6 +190,31 @@ namespace Polochon.Messaging
             lock (gate)
             {
                 return entries.Remove(entry);
+            }
+        }
+
+        /// <summary>
+        /// Removes the entry <paramref name="id"/> unless a reader holds a live lease on it, in which
+        /// case it stays (<see cref="AbandonOutcome.Leased"/>).
+        /// </summary>
+        public AbandonOutcome TryTake(string id, out Entry? entry)
+        {
+            var now = time.GetUtcNow();
+            lock (gate)
+            {
+                entry = entries.Find(x => x.Id == id);
+                if (entry is null)
+                {
+                    return AbandonOutcome.NotFound;
+                }
+
+                if (entry.LeaseId is not null && entry.VisibleAt > now)
+                {
+                    return AbandonOutcome.Leased;
+                }
+
+                _ = entries.Remove(entry);
+                return AbandonOutcome.Abandoned;
             }
         }
 

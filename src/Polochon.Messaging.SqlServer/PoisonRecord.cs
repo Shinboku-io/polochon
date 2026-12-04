@@ -1,15 +1,15 @@
 namespace Polochon.Messaging.SqlServer
 {
     /// <summary>
-    /// A row of the error queue table (see <see cref="ModelBuilderExtensions.AddPolochonErrorQueue"/>):
+    /// A row of the poison queue table (see <see cref="ModelBuilderExtensions.AddPolochonPoisonQueue"/>):
     /// a message that was invalid, or abandoned from a monitor, with why and where it came from.
     /// </summary>
-    public class ErrorRecord
+    public class PoisonRecord
     {
-        /// <summary>The row's position in the error queue, assigned by the database.</summary>
+        /// <summary>The row's position in the poison queue, assigned by the database.</summary>
         public long Sequence { get; set; }
 
-        /// <summary>Identifies the row (see <c>IErrorQueueMonitor</c>).</summary>
+        /// <summary>Identifies the row (see <c>IPoisonQueueMonitor</c>).</summary>
         public Guid Id { get; set; }
 
         /// <summary>The message's type name, or <c>"unknown"</c> if it could not be read.</summary>

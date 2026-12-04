@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace Polochon.Messaging.SqlServer
 {
@@ -10,62 +11,92 @@ namespace Polochon.Messaging.SqlServer
     /// rows another reader is leasing or a writer has not committed yet. Every date comes from the
     /// database clock, so leases hold across processes whatever their own clocks say.
     /// </summary>
+    /// <remarks>
+    /// Table and column names are read from the model, as they end up after the mapping's naming
+    /// options and the model's naming conventions; result columns are aliased back to the property
+    /// names, so the rows read keep their shape.
+    /// </remarks>
     internal sealed class OutboxSql
     {
         private static readonly ConcurrentDictionary<Type, OutboxSql> Cache = new();
 
-        private OutboxSql(string table)
+        private OutboxSql(string table, Func<string, string> c)
         {
+            var sequence = c(nameof(OutboxRecord.Sequence));
+            var messageId = c(nameof(OutboxRecord.MessageId));
+            var messageType = c(nameof(OutboxRecord.MessageType));
+            var payload = c(nameof(OutboxRecord.Payload));
+            var createdAt = c(nameof(OutboxRecord.CreatedAt));
+            var attempts = c(nameof(OutboxRecord.Attempts));
+            var leaseId = c(nameof(OutboxRecord.LeaseId));
+            var lockedUntil = c(nameof(OutboxRecord.LockedUntil));
+            var processedAt = c(nameof(OutboxRecord.ProcessedAt));
+            var lastError = c(nameof(OutboxRecord.LastError));
+            var destinations = c(nameof(OutboxRecord.Destinations));
+
+            // What a statement settling a row for the error queue returns: the row as stored.
+            var settled = $"inserted.{messageId} AS [MessageId], inserted.{messageType} AS [MessageType], inserted.{payload} AS [Payload], inserted.{attempts} AS [Attempts], inserted.{destinations} AS [Destinations]";
+
             Claim = $"""
                 WITH [batch] AS (
-                    SELECT TOP (@batch) [Sequence], [MessageId], [MessageType], [Payload], [Attempts], [LeaseId], [LockedUntil], [Destinations]
+                    SELECT TOP (@batch) {sequence}, {messageId}, {messageType}, {payload}, {attempts}, {leaseId}, {lockedUntil}, {destinations}
                     FROM {table} WITH (UPDLOCK, READPAST, ROWLOCK)
-                    WHERE [ProcessedAt] IS NULL
-                      AND [Sequence] > @after
-                      AND ([LockedUntil] IS NULL OR [LockedUntil] < SYSUTCDATETIME())
-                    ORDER BY [Sequence]
+                    WHERE {processedAt} IS NULL
+                      AND {sequence} > @after
+                      AND ({lockedUntil} IS NULL OR {lockedUntil} < SYSUTCDATETIME())
+                    ORDER BY {sequence}
                 )
                 UPDATE [batch]
-                SET [LeaseId] = @lease,
-                    [LockedUntil] = DATEADD(second, @leaseSeconds, SYSUTCDATETIME()),
-                    [Attempts] = [Attempts] + 1
-                OUTPUT inserted.[Sequence], inserted.[MessageId], inserted.[MessageType], inserted.[Payload], inserted.[Attempts], inserted.[Destinations];
+                SET {leaseId} = @lease,
+                    {lockedUntil} = DATEADD(second, @leaseSeconds, SYSUTCDATETIME()),
+                    {attempts} = {attempts} + 1
+                OUTPUT inserted.{sequence} AS [Sequence], inserted.{messageId} AS [MessageId], inserted.{messageType} AS [MessageType], inserted.{payload} AS [Payload], inserted.{attempts} AS [Attempts], inserted.{destinations} AS [Destinations];
                 """;
 
             Complete = $"""
                 UPDATE {table}
-                SET [ProcessedAt] = SYSUTCDATETIME(), [LeaseId] = NULL, [LockedUntil] = NULL, [LastError] = @error
-                WHERE [Sequence] = @sequence AND [LeaseId] = @lease;
+                SET {processedAt} = SYSUTCDATETIME(), {leaseId} = NULL, {lockedUntil} = NULL, {lastError} = @error
+                WHERE {sequence} = @sequence AND {leaseId} = @lease;
                 """;
 
             Release = $"""
                 UPDATE {table}
-                SET [LeaseId] = NULL,
-                    [LockedUntil] = CASE WHEN @delaySeconds > 0 THEN DATEADD(second, @delaySeconds, SYSUTCDATETIME()) END,
-                    [Attempts] = [Attempts] - @undo,
-                    [LastError] = COALESCE(@error, [LastError]),
-                    [Destinations] = COALESCE(@destinations, [Destinations])
-                WHERE [Sequence] = @sequence AND [LeaseId] = @lease;
+                SET {leaseId} = NULL,
+                    {lockedUntil} = CASE WHEN @delaySeconds > 0 THEN DATEADD(second, @delaySeconds, SYSUTCDATETIME()) END,
+                    {attempts} = {attempts} - @undo,
+                    {lastError} = COALESCE(@error, {lastError}),
+                    {destinations} = COALESCE(@destinations, {destinations})
+                WHERE {sequence} = @sequence AND {leaseId} = @lease;
+                """;
+
+            DeadLetter = $"""
+                UPDATE {table}
+                SET {processedAt} = SYSUTCDATETIME(), {leaseId} = NULL, {lockedUntil} = NULL, {lastError} = @error
+                OUTPUT {settled}
+                WHERE {sequence} = @sequence AND {leaseId} = @lease;
                 """;
 
             Abandon = $"""
                 UPDATE {table}
-                SET [ProcessedAt] = SYSUTCDATETIME(), [LeaseId] = NULL, [LockedUntil] = NULL, [LastError] = @error
-                WHERE [MessageId] = @messageId AND [ProcessedAt] IS NULL;
+                SET {processedAt} = SYSUTCDATETIME(), {leaseId} = NULL, {lockedUntil} = NULL, {lastError} = @error
+                OUTPUT {settled}
+                WHERE {messageId} = @messageId
+                  AND {processedAt} IS NULL
+                  AND ({leaseId} IS NULL OR {lockedUntil} IS NULL OR {lockedUntil} < SYSUTCDATETIME());
                 """;
 
             Statistics = $"""
                 SELECT COUNT_BIG(*) AS [Count],
-                       MIN([CreatedAt]) AS [OldestCreatedAt],
-                       COUNT_BIG(CASE WHEN [LockedUntil] > SYSUTCDATETIME() THEN 1 END) AS [Waiting],
-                       MAX([Attempts]) AS [MaxAttempt]
+                       MIN({createdAt}) AS [OldestCreatedAt],
+                       COUNT_BIG(CASE WHEN {lockedUntil} > SYSUTCDATETIME() THEN 1 END) AS [Waiting],
+                       MAX({attempts}) AS [MaxAttempt]
                 FROM {table}
-                WHERE [ProcessedAt] IS NULL;
+                WHERE {processedAt} IS NULL;
                 """;
 
             Cleanup = $"""
                 DELETE TOP (@batch) FROM {table} WITH (READPAST, ROWLOCK)
-                WHERE [ProcessedAt] < DATEADD(second, -@retentionSeconds, SYSUTCDATETIME());
+                WHERE {processedAt} < DATEADD(second, -@retentionSeconds, SYSUTCDATETIME());
                 """;
         }
 
@@ -86,12 +117,18 @@ namespace Polochon.Messaging.SqlServer
         /// </summary>
         public string Release { get; }
 
-        /// <summary>Marks the pending row <c>@messageId</c> processed with <c>@error</c>, whoever leases it.</summary>
+        /// <summary>Marks a leased row processed with <c>@error</c>, and returns it as stored, for the error queue.</summary>
+        public string DeadLetter { get; }
+
+        /// <summary>
+        /// Marks the pending row <c>@messageId</c> processed with <c>@error</c>, unless a reader holds
+        /// a live lease on it, and returns it as stored, for the error queue.
+        /// </summary>
         public string Abandon { get; }
 
         /// <summary>
-        /// Counts the pending rows, with the oldest one's creation time, how many are leased or
-        /// waiting for a retry, and the highest attempt number: read from the claim index alone.
+        /// The pending rows' key figures: their count, the oldest creation date, how many wait for a
+        /// retry or a lease to expire, and the highest attempt number.
         /// </summary>
         public string Statistics { get; }
 
@@ -106,35 +143,37 @@ namespace Polochon.Messaging.SqlServer
             => Cache.GetOrAdd(context.GetType(), static (_, model) => Create(model), context.Model);
 
         /// <summary>
-        /// Throws if <paramref name="context"/>'s model does not map the outbox table.
+        /// Throws if <paramref name="context"/>'s model does not map the outbox table and its error
+        /// queue table.
         /// </summary>
-        /// <exception cref="InvalidOperationException">The model does not map the outbox table.</exception>
+        /// <exception cref="InvalidOperationException">The model does not map the outbox tables.</exception>
         public static void EnsureMapped(DbContext context)
         {
-            if (context.Model.FindEntityType(typeof(OutboxRecord)) is null)
+            if (context.Model.FindEntityType(typeof(OutboxRecord)) is null || context.Model.FindEntityType(typeof(OutboxErrorRecord)) is null)
             {
                 throw NotMapped(context.GetType());
             }
         }
 
-        private static OutboxSql Create(Microsoft.EntityFrameworkCore.Metadata.IModel model)
+        private static OutboxSql Create(IModel model)
         {
             var entity = model.FindEntityType(typeof(OutboxRecord));
             var tableName = entity?.GetTableName();
-            if (entity is null || tableName is null)
+            if (entity is null || tableName is null || model.FindEntityType(typeof(OutboxErrorRecord)) is null)
             {
                 throw NotMapped(null);
             }
 
             var schema = entity.GetSchema();
             var table = schema is null ? Quote(tableName) : $"{Quote(schema)}.{Quote(tableName)}";
+            var storeObject = StoreObjectIdentifier.Table(tableName, schema);
 
-            return new OutboxSql(table);
+            return new OutboxSql(table, property => Quote(entity.FindProperty(property)!.GetColumnName(storeObject)!));
         }
 
         private static string Quote(string identifier) => $"[{identifier.Replace("]", "]]", StringComparison.Ordinal)}]";
 
         private static InvalidOperationException NotMapped(Type? contextType)
-            => new($"The outbox table is not mapped in {contextType?.Name ?? "the module's DbContext"}: call modelBuilder.AddPolochonOutbox() in its OnModelCreating, then add a migration.");
+            => new($"The outbox tables are not mapped in {contextType?.Name ?? "the module's DbContext"}: call modelBuilder.AddPolochonOutbox() in its OnModelCreating, then add a migration.");
     }
 }

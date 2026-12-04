@@ -19,7 +19,7 @@ namespace Polochon.Messaging
     /// A message leaves the inbox only once its outcome is written:
     /// <list type="bullet">
     ///   <item>handled: completed (removed);</item>
-    ///   <item>invalid (see <see cref="PoisonMessageException.IsPoison"/>): moved to the error queue, then removed - if the error queue fails, it stays and the drain stops;</item>
+    ///   <item>invalid (see <see cref="PoisonMessageException.IsPoison"/>): moved to the poison queue, then removed - if the poison queue fails, it stays and the drain stops;</item>
     ///   <item>any other failure: the message is valid, so the failure is the process's. It is given back (<see cref="InboxMessage.RetryLaterAsync"/>: left in the inbox, readable again after the inbox's retry delay), and the drain goes on with the next message so one failing message does not hold the others back - unless <c>maxConsecutiveFailures</c> messages in a row failed, which points to a shared dependency being down: the drain then stops.</item>
     /// </list>
     /// The result reports the first failure in <see cref="InboxDrainResult.Error"/>, so the caller
@@ -68,7 +68,7 @@ namespace Polochon.Messaging
                     {
                         // The process works; the message is wrong.
                         consecutiveFailures = 0;
-                        logger.LogWarning(failure, "Inbox message {MessageType} ({MessageId}) of module {Module} is invalid: moving it to the error queue", message.GetType(), message.Id, module.Name);
+                        logger.LogWarning(failure, "Inbox message {MessageType} ({MessageId}) of module {Module} is invalid: moving it to the poison queue", message.GetType(), message.Id, module.Name);
                         await received.DeadLetterAsync(failure, CancellationToken.None);
                         deadLettered++;
                         continue;
@@ -98,7 +98,7 @@ namespace Polochon.Messaging
             }
             catch (Exception ex)
             {
-                // The inbox or the error queue failed: whatever message was concerned stays in the inbox.
+                // The inbox or the poison queue failed: whatever message was concerned stays in the inbox.
                 logger.LogError(ex, "Reading or settling the inbox of module {Module} failed: the message concerned stays in the inbox, and the drain stops", module.Name);
                 return new InboxDrainResult(processed, failed) { DeadLettered = deadLettered, Error = firstFailure ?? ex };
             }

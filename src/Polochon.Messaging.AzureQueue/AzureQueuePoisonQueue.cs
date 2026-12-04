@@ -7,8 +7,8 @@ using Polochon.Messaging.AzureQueue.Proxy;
 namespace Polochon.Messaging.AzureQueue
 {
     /// <summary>
-    /// Azure Storage Queue-backed <see cref="IErrorQueue"/>: each invalid or abandoned message is
-    /// written to <see cref="PersistentInboxOptions.ErrorQueueName"/> as an
+    /// Azure Storage Queue-backed <see cref="IPoisonQueue"/>: each invalid or abandoned message is
+    /// written to <see cref="PersistentInboxOptions.PoisonQueueName"/> as an
     /// <see cref="ErrorMessageEnvelope"/> (content, reason, origin). Registered by
     /// <c>WithAzureQueueInbox</c>; a write that fails throws, so the message stays where it was.
     /// </summary>
@@ -17,21 +17,21 @@ namespace Polochon.Messaging.AzureQueue
     /// (<see cref="QueueMonitorCapabilities.None"/>): an approximate count, the first visible
     /// messages only, and deleting a message only while it is visible.
     /// </remarks>
-    public sealed class AzureQueueErrorQueue : IErrorQueue, IErrorQueueMonitor
+    public sealed class AzureQueuePoisonQueue : IPoisonQueue, IPoisonQueueMonitor
     {
         private readonly IQueueClientProxyFactory queueClientProxy;
         private readonly PersistentInboxOptions options;
-        private readonly ILogger<AzureQueueErrorQueue> logger;
+        private readonly ILogger<AzureQueuePoisonQueue> logger;
         private readonly JsonSerializerOptions jsonOptions = AzureQueueMonitoring.CreateJsonOptions();
 
         /// <summary>
-        /// Initializes a new instance of the <see cref="AzureQueueErrorQueue"/> class.
+        /// Initializes a new instance of the <see cref="AzureQueuePoisonQueue"/> class.
         /// </summary>
-        /// <param name="queueClientProxy">Creates the proxy used to talk to the error queue.</param>
-        /// <param name="options">The queue endpoint and the error queue's name.</param>
+        /// <param name="queueClientProxy">Creates the proxy used to talk to the poison queue.</param>
+        /// <param name="options">The queue endpoint and the poison queue's name.</param>
         /// <param name="logger">Logger, resolved through the standard Microsoft.Extensions.Logging pipeline.</param>
         /// <exception cref="ArgumentNullException">An argument is <c>null</c>.</exception>
-        public AzureQueueErrorQueue(IQueueClientProxyFactory queueClientProxy, PersistentInboxOptions options, ILogger<AzureQueueErrorQueue> logger)
+        public AzureQueuePoisonQueue(IQueueClientProxyFactory queueClientProxy, PersistentInboxOptions options, ILogger<AzureQueuePoisonQueue> logger)
         {
             ArgumentNullException.ThrowIfNull(queueClientProxy);
             ArgumentNullException.ThrowIfNull(options);
@@ -45,10 +45,10 @@ namespace Polochon.Messaging.AzureQueue
         /// <inheritdoc/>
         public QueueMonitorCapabilities Capabilities => QueueMonitorCapabilities.None;
 
-        private IQueueClientProxy Queue => queueClientProxy.GetProxy(options.QueueEndpoint, options.ErrorQueueName);
+        private IQueueClientProxy Queue => queueClientProxy.GetProxy(options.QueueEndpoint, options.PoisonQueueName);
 
         /// <inheritdoc/>
-        /// <exception cref="Exception">The error queue could not be written to.</exception>
+        /// <exception cref="Exception">The poison queue could not be written to.</exception>
         public async ValueTask PublishFailedMessageAsync(IIntegrationEvent message, Exception exception, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(message);
@@ -67,7 +67,7 @@ namespace Polochon.Messaging.AzureQueue
         }
 
         /// <inheritdoc/>
-        /// <exception cref="Exception">The error queue could not be written to.</exception>
+        /// <exception cref="Exception">The poison queue could not be written to.</exception>
         public async ValueTask PublishUnreadableMessageAsync(UnreadableMessage message, Exception exception, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(message);
@@ -174,7 +174,7 @@ namespace Polochon.Messaging.AzureQueue
             }
 
             _ = await queue.DeleteMessageAsync(taken.MessageId, taken.PopReceipt, cancellationToken);
-            logger.LogInformation("Message {MessageId} requeued from error queue {ErrorQueueName}", messageId, options.ErrorQueueName);
+            logger.LogInformation("Message {MessageId} requeued from poison queue {PoisonQueueName}", messageId, options.PoisonQueueName);
 
             return RequeueResult.Requeued;
         }
@@ -206,11 +206,11 @@ namespace Polochon.Messaging.AzureQueue
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Error queue {ErrorQueueName} failed for message type {MessageType}: the message stays where it is", options.ErrorQueueName, envelope.MessageType);
+                logger.LogError(ex, "Poison queue {PoisonQueueName} failed for message type {MessageType}: the message stays where it is", options.PoisonQueueName, envelope.MessageType);
                 throw;
             }
 
-            logger.LogError("Message {MessageType} moved to error queue {ErrorQueueName}: {Error}", envelope.MessageType, options.ErrorQueueName, envelope.Error);
+            logger.LogError("Message {MessageType} moved to poison queue {PoisonQueueName}: {Error}", envelope.MessageType, options.PoisonQueueName, envelope.Error);
         }
 
         private ErrorMessageEnvelope? TryRead(string body)

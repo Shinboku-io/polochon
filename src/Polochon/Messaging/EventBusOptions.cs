@@ -28,6 +28,14 @@ namespace Polochon.Messaging
         /// </summary>
         public TimeSpan UnreachableDestinationRetryDelay { get; set; } = TimeSpan.FromMinutes(5);
 
+        /// <summary>
+        /// After how many delivery attempts a message some modules still did not get is moved to
+        /// the outbox's error queue (see <c>IOutboxReader.DeadLetterAsync</c>), with those modules,
+        /// instead of being retried again: an operator can requeue it from there, for them only.
+        /// <c>null</c> (the default) retries without limit. At least 1 when set.
+        /// </summary>
+        public int? MaxDeliveryAttempts { get; set; }
+
         /// <summary>Throws if a setting is out of range.</summary>
         /// <exception cref="ArgumentOutOfRangeException">A setting is out of range.</exception>
         internal void Validate()
@@ -35,6 +43,10 @@ namespace Polochon.Messaging
             ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(InvalidForInboxRetryDelay, TimeSpan.Zero, nameof(InvalidForInboxRetryDelay));
             ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(DeliveryFailureRetryDelay, TimeSpan.Zero, nameof(DeliveryFailureRetryDelay));
             ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(UnreachableDestinationRetryDelay, TimeSpan.Zero, nameof(UnreachableDestinationRetryDelay));
+            if (MaxDeliveryAttempts is { } maxDeliveryAttempts)
+            {
+                ArgumentOutOfRangeException.ThrowIfLessThan(maxDeliveryAttempts, 1, nameof(MaxDeliveryAttempts));
+            }
         }
     }
 }

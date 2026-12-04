@@ -66,7 +66,7 @@ builder.Services.AddModule<OrdersModule>()
 
 Integration events raised by an aggregate go to the module's outbox when its unit of work commits. The event bus relays them to the inbox of every module that handles them, at least once, and never drops one silently: a message leaves a queue only once delivered or handled, or after being written to the module's error queue.
 
-- **Monitoring:** `IOutboxMonitor`, `IInboxMonitor` and `IErrorQueueMonitor`, resolved from the module, count, page through, abandon, delete, requeue and purge messages.
+- **Monitoring:** `IOutboxMonitor`, `IInboxMonitor` and `IPoisonQueueMonitor`, resolved from the module, count, page through, abandon, delete, requeue and purge messages.
 - **Administration:** `GetQueueStatisticsQuery`, `PeekQueueMessagesQuery`, `AbandonQueueMessageCommand`, `DeleteErrorMessageCommand`, `RequeueErrorMessageCommand` and `PurgeErrorQueueCommand` go through `IPolochonDispatcher` to the module they name. A module rejects them until `WithQueueAdministration<TModule, TPolicy>()` gives it the application's `IQueueAdministrationPolicy`.
 - **Several processes:** `AddInboxFacade<TModule>()` registers a module hosted in another process, so this process's event bus writes the module's events to its persistent inbox without hosting it.
 

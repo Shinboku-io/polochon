@@ -15,7 +15,6 @@ namespace Polochon.Tests.Messaging
     public sealed class MemoryOutboxTests
     {
         private readonly FakeTimeProvider time = new();
-        private readonly MemoryErrorQueue errorQueue = new(NullLogger<MemoryErrorQueue>.Instance);
 
         /// <summary>Reading an empty outbox yields nothing, and does not hang.</summary>
         [Fact(DisplayName = "Reading an empty outbox yields nothing")]
@@ -162,34 +161,93 @@ namespace Polochon.Tests.Messaging
             Assert.Null(first.Messages[0].VisibleAt);
         }
 
-        /// <summary>Abandoning from the monitor moves the message to the error queue, then removes it.</summary>
-        [Fact(DisplayName = "Abandoning a message moves it to the error queue, then removes it")]
-        public async Task AbandonMovesToErrorQueue()
+        /// <summary>
+        /// Abandoning from the monitor moves the message to the outbox's own error queue, with its
+        /// remaining destinations, then removes it.
+        /// </summary>
+        [Fact(DisplayName = "Abandoning a message moves it to the outbox error queue, with its remaining destinations")]
+        public async Task AbandonMovesToOutboxErrorQueue()
         {
             var outbox = CreateOutbox();
             await outbox.PublishMessageAsync(new TestIntegrationEvent("give-up"), CancellationToken.None);
+            await foreach (var pending in outbox.ReadPendingMessagesAsync(CancellationToken.None))
+            {
+                await outbox.RetryLaterAsync(pending, TimeSpan.FromMinutes(5), ["billing"], CancellationToken.None);
+            }
+
             var id = (await outbox.PeekAsync(null, 10, CancellationToken.None)).Messages[0].Id;
 
-            Assert.True(await outbox.AbandonAsync(id, "consumer retired", CancellationToken.None));
-            Assert.False(await outbox.AbandonAsync(id, "again", CancellationToken.None));
+            Assert.Equal(AbandonOutcome.Abandoned, await outbox.AbandonAsync(id, "consumer retired", CancellationToken.None));
+            Assert.Equal(AbandonOutcome.NotFound, await outbox.AbandonAsync(id, "again", CancellationToken.None));
 
-            var failure = Assert.Single(errorQueue.Failures);
+            var failure = Assert.Single(outbox.Errors.Failures);
             Assert.Equal("give-up", ((TestIntegrationEvent)failure.Message).Payload);
+            Assert.Equal(["billing"], failure.Destinations);
             Assert.Contains("consumer retired", failure.Exception.Message, StringComparison.Ordinal);
             Assert.Equal(0, await outbox.CountAsync(CancellationToken.None));
+            var monitored = Assert.Single((await outbox.ErrorQueue.PeekAsync(null, 10, CancellationToken.None)).Messages);
+            Assert.Equal(["billing"], monitored.Destinations);
         }
 
-        /// <summary>When the error queue fails, an abandoned message stays in the outbox.</summary>
-        [Fact(DisplayName = "Abandoning keeps the message when the error queue fails")]
-        public async Task AbandonKeepsMessageWhenErrorQueueFails()
+        /// <summary>A message the event bus is relaying right now is not abandoned.</summary>
+        [Fact(DisplayName = "Abandoning a leased message leaves it in the outbox")]
+        public async Task AbandonLeavesLeasedMessage()
         {
-            var outbox = new MemoryOutbox(new FailingErrorQueue(), new MemoryMessagingOptions(), timeProvider: time);
-            await outbox.PublishMessageAsync(new TestIntegrationEvent("kept"), CancellationToken.None);
+            var outbox = CreateOutbox();
+            await outbox.PublishMessageAsync(new TestIntegrationEvent("in-flight"), CancellationToken.None);
             var id = (await outbox.PeekAsync(null, 10, CancellationToken.None)).Messages[0].Id;
 
-            _ = await Assert.ThrowsAsync<InvalidOperationException>(() => outbox.AbandonAsync(id, "x", CancellationToken.None).AsTask());
+            await foreach (var pending in outbox.ReadPendingMessagesAsync(CancellationToken.None))
+            {
+                Assert.Equal(AbandonOutcome.Leased, await outbox.AbandonAsync(id, "too late", CancellationToken.None));
+                await outbox.CompleteAsync(pending, CancellationToken.None);
+            }
 
-            Assert.Equal(1, await outbox.CountAsync(CancellationToken.None));
+            Assert.Empty(outbox.Errors.Failures);
+        }
+
+        /// <summary>
+        /// A message requeued from the error queue goes back to the outbox, for its remaining
+        /// destinations only, and leaves the error queue; a second requeue finds nothing.
+        /// </summary>
+        [Fact(DisplayName = "Requeueing from the outbox error queue puts the message back for its remaining destinations")]
+        public async Task RequeuePutsMessageBackForRemainingDestinations()
+        {
+            var outbox = CreateOutbox();
+            await outbox.PublishMessageAsync(new TestIntegrationEvent("again"), CancellationToken.None);
+            await foreach (var pending in outbox.ReadPendingMessagesAsync(CancellationToken.None))
+            {
+                await outbox.DeadLetterAsync(pending, ["billing"], new InvalidOperationException("Gave up."), CancellationToken.None);
+            }
+
+            Assert.Equal(0, await outbox.CountAsync(CancellationToken.None));
+            var id = (await outbox.ErrorQueue.PeekAsync(null, 10, CancellationToken.None)).Messages[0].Id;
+
+            Assert.Equal(RequeueOutcome.Requeued, (await outbox.ErrorQueue.RequeueAsync(id, CancellationToken.None)).Outcome);
+            Assert.Equal(RequeueOutcome.NotFound, (await outbox.ErrorQueue.RequeueAsync(id, CancellationToken.None)).Outcome);
+
+            Assert.Equal(0, await outbox.ErrorQueue.CountAsync(CancellationToken.None));
+            var requeued = Assert.Single(await ReadAndCompleteAsync(outbox));
+            Assert.Equal("again", Payload(requeued));
+            Assert.Equal(["billing"], requeued.Destinations);
+        }
+
+        /// <summary>The event bus's dead-lettering settles the message: it is in the error queue, not the outbox.</summary>
+        [Fact(DisplayName = "Dead-lettering a read message moves it to the outbox error queue")]
+        public async Task DeadLetterMovesReadMessage()
+        {
+            var outbox = CreateOutbox();
+            await outbox.PublishMessageAsync(new TestIntegrationEvent("given-up"), CancellationToken.None);
+
+            await foreach (var pending in outbox.ReadPendingMessagesAsync(CancellationToken.None))
+            {
+                await outbox.DeadLetterAsync(pending, ["billing", "stock"], new InvalidOperationException("Gave up."), CancellationToken.None);
+            }
+
+            Assert.Equal(0, await outbox.CountAsync(CancellationToken.None));
+            var failure = Assert.Single(outbox.Errors.Failures);
+            Assert.Equal(["billing", "stock"], failure.Destinations);
+            Assert.Equal("Gave up.", failure.Exception.Message);
         }
 
         /// <summary>The backlog and the retries are published on the module's meter.</summary>
@@ -197,7 +255,7 @@ namespace Polochon.Tests.Messaging
         public async Task BacklogIsPublishedAsGauges()
         {
             using var telemetry = new TestModuleTelemetry("outbox-gauges");
-            var outbox = new MemoryOutbox(errorQueue, new MemoryMessagingOptions(), telemetry, time);
+            var outbox = new MemoryOutbox(new MemoryMessagingOptions(), telemetry, time);
             await outbox.PublishMessageAsync(new TestIntegrationEvent("a"), CancellationToken.None);
             await outbox.PublishMessageAsync(new TestIntegrationEvent("b"), CancellationToken.None);
             await foreach (var pending in outbox.ReadPendingMessagesAsync(CancellationToken.None))
@@ -237,16 +295,6 @@ namespace Polochon.Tests.Messaging
             return result;
         }
 
-        private MemoryOutbox CreateOutbox() => new(errorQueue, new MemoryMessagingOptions(), timeProvider: time);
-
-        /// <summary>An error queue that is always down.</summary>
-        private sealed class FailingErrorQueue : IErrorQueue
-        {
-            public ValueTask PublishFailedMessageAsync(IIntegrationEvent message, Exception exception, CancellationToken cancellationToken)
-                => throw new InvalidOperationException("Error queue down.");
-
-            public ValueTask PublishUnreadableMessageAsync(UnreadableMessage message, Exception exception, CancellationToken cancellationToken)
-                => throw new InvalidOperationException("Error queue down.");
-        }
+        private MemoryOutbox CreateOutbox() => new(new MemoryMessagingOptions(), timeProvider: time);
     }
 }

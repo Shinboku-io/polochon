@@ -25,7 +25,7 @@ namespace Polochon.Tests.Messaging
             var dispatcher = provider.GetRequiredService<IPolochonDispatcher>();
 
             var query = await Assert.ThrowsAsync<MessageValidationException>(() => dispatcher.SendQueryAsync(new GetQueueStatisticsQuery(Sales)).AsTask());
-            var command = await dispatcher.SendCommandAsync(new PurgeErrorQueueCommand(Sales));
+            var command = await dispatcher.SendCommandAsync(new PurgeErrorQueueCommand(Sales, ModuleQueue.PoisonQueue));
 
             Assert.Equal(QueueAdministrationCodes.NotEnabled, query.Error);
             Assert.Equal(QueueAdministrationCodes.NotEnabled, command.Result);
@@ -37,17 +37,17 @@ namespace Polochon.Tests.Messaging
         {
             await using var provider = await StartAsync();
             var dispatcher = provider.GetRequiredService<IPolochonDispatcher>();
-            await ErrorQueue(provider, Sales).PublishFailedMessageAsync(new TestIntegrationEvent("kept"), new InvalidOperationException("boom"), CancellationToken.None);
+            await PoisonQueue(provider, Sales).PublishFailedMessageAsync(new TestIntegrationEvent("kept"), new InvalidOperationException("boom"), CancellationToken.None);
             ReadOnlyPolicy.Enabled = true;
 
             try
             {
-                var purge = await dispatcher.SendCommandAsync(new PurgeErrorQueueCommand(Sales));
+                var purge = await dispatcher.SendCommandAsync(new PurgeErrorQueueCommand(Sales, ModuleQueue.PoisonQueue));
                 var statistics = await dispatcher.SendQueryAsync(new GetQueueStatisticsQuery(Sales));
 
                 Assert.Equal(QueueAdministrationCodes.Forbidden, purge.Result);
                 Assert.Equal(ReadOnlyPolicy.Reason, Assert.Single(purge.Errors).Message);
-                Assert.Equal(1, statistics.ErrorQueue.Count);
+                Assert.Equal(1, statistics.PoisonQueue.Count);
             }
             finally
             {
@@ -85,8 +85,8 @@ namespace Polochon.Tests.Messaging
             Assert.Equal(new QueueStatistics(1, true, statistics.Outbox.OldestEnqueuedAt, 0, 0), statistics.Outbox);
             Assert.NotNull(statistics.Outbox.OldestEnqueuedAt);
             Assert.Equal(new QueueStatistics(0, true, null, 0, null), statistics.Inbox);
-            Assert.Equal(0, statistics.ErrorQueue.Count);
-            Assert.True(statistics.ErrorQueue.IsExactCount);
+            Assert.Equal(0, statistics.PoisonQueue.Count);
+            Assert.True(statistics.PoisonQueue.IsExactCount);
         }
 
         /// <summary>A page of any queue is read without removing its messages; bad arguments are rejected.</summary>
@@ -105,9 +105,9 @@ namespace Polochon.Tests.Messaging
             Assert.Equal("PageSize", Assert.Single(tooLarge.Errors).MemberName);
         }
 
-        /// <summary>Abandoning moves a pending message to the error queue; an unknown one is reported as not found.</summary>
-        [Fact(DisplayName = "Abandoning a queue message moves it to the error queue")]
-        public async Task AbandonMovesToErrorQueue()
+        /// <summary>Abandoning moves a pending outbox message to the outbox's error queue; an unknown one is reported as not found.</summary>
+        [Fact(DisplayName = "Abandoning an outbox message moves it to the outbox error queue")]
+        public async Task AbandonMovesToOutboxErrorQueue()
         {
             await using var provider = await StartAsync();
             await Outbox(provider, Sales).PublishMessageAsync(new TestIntegrationEvent("abandoned"), CancellationToken.None);
@@ -116,14 +116,54 @@ namespace Polochon.Tests.Messaging
 
             var abandoned = await dispatcher.SendCommandAsync(new AbandonQueueMessageCommand(Sales, ModuleQueue.Outbox, id, "operator"));
             var again = await dispatcher.SendCommandAsync(new AbandonQueueMessageCommand(Sales, ModuleQueue.Outbox, id, "operator"));
-            var fromErrorQueue = await dispatcher.SendCommandAsync(new AbandonQueueMessageCommand(Sales, ModuleQueue.ErrorQueue, id, "operator"));
+            var fromErrorQueue = await dispatcher.SendCommandAsync(new AbandonQueueMessageCommand(Sales, ModuleQueue.OutboxErrors, id, "operator"));
             var statistics = await dispatcher.SendQueryAsync(new GetQueueStatisticsQuery(Sales));
 
             Assert.True(abandoned.IsSuccess);
             Assert.Equal(QueueAdministrationCodes.MessageNotFound, again.Result);
             Assert.Equal(ResultCode.ValidationFailed, fromErrorQueue.Result);
             Assert.Equal(0, statistics.Outbox.Count);
-            Assert.Equal(1, statistics.ErrorQueue.Count);
+            Assert.Equal(1, statistics.OutboxErrors.Count);
+            Assert.Equal(0, statistics.PoisonQueue.Count);
+        }
+
+        /// <summary>
+        /// Requeueing from the outbox's error queue puts the message back into the outbox, for the
+        /// event bus to relay again (#40): not into the inbox of the module that published it.
+        /// </summary>
+        [Fact(DisplayName = "Requeueing an outbox error puts it back into the outbox, not the producer's inbox")]
+        public async Task RequeueOutboxErrorGoesBackToOutbox()
+        {
+            await using var provider = await StartAsync();
+            await Outbox(provider, Sales).PublishMessageAsync(new TestIntegrationEvent("relay-again"), CancellationToken.None);
+            var dispatcher = provider.GetRequiredService<IPolochonDispatcher>();
+            var id = Assert.Single((await dispatcher.SendQueryAsync(new PeekQueueMessagesQuery(Sales, ModuleQueue.Outbox))).Messages).Id;
+            _ = await dispatcher.SendCommandAsync(new AbandonQueueMessageCommand(Sales, ModuleQueue.Outbox, id, "operator"));
+            var errorId = Assert.Single((await dispatcher.SendQueryAsync(new PeekQueueMessagesQuery(Sales, ModuleQueue.OutboxErrors))).Messages).Id;
+
+            var requeued = await dispatcher.SendCommandAsync(new RequeueErrorMessageCommand(Sales, ModuleQueue.OutboxErrors, errorId));
+            var again = await dispatcher.SendCommandAsync(new RequeueErrorMessageCommand(Sales, ModuleQueue.OutboxErrors, errorId));
+            var statistics = await dispatcher.SendQueryAsync(new GetQueueStatisticsQuery(Sales));
+
+            Assert.True(requeued.IsSuccess);
+            Assert.Equal(QueueAdministrationCodes.MessageNotFound, again.Result);
+            Assert.Equal(1, statistics.Outbox.Count);
+            Assert.Equal(0, statistics.OutboxErrors.Count);
+            Assert.Equal(0, statistics.Inbox.Count);
+        }
+
+        /// <summary>Only a dead-letter queue holds messages to delete, requeue or purge.</summary>
+        [Fact(DisplayName = "Deleting, requeueing or purging rejects a queue that is not a dead-letter queue")]
+        public async Task DeadLetterRequestsRejectOtherQueues()
+        {
+            await using var provider = await StartAsync();
+            var dispatcher = provider.GetRequiredService<IPolochonDispatcher>();
+
+            var delete = await dispatcher.SendCommandAsync(new DeleteErrorMessageCommand(Sales, ModuleQueue.Inbox, "id"));
+            var requeue = await dispatcher.SendCommandAsync(new RequeueErrorMessageCommand(Sales, ModuleQueue.Outbox, "id"));
+            var purge = await dispatcher.SendCommandAsync(new PurgeErrorQueueCommand(Sales, ModuleQueue.Inbox));
+
+            Assert.All([delete, requeue, purge], x => Assert.Equal("Queue", Assert.Single(x.Errors).MemberName));
         }
 
         /// <summary>Deleting removes an error queue message for good; an unknown one is reported as not found.</summary>
@@ -134,12 +174,12 @@ namespace Polochon.Tests.Messaging
             var id = await FailAsync(provider, "deleted");
             var dispatcher = provider.GetRequiredService<IPolochonDispatcher>();
 
-            var deleted = await dispatcher.SendCommandAsync(new DeleteErrorMessageCommand(Sales, id));
-            var again = await dispatcher.SendCommandAsync(new DeleteErrorMessageCommand(Sales, id));
+            var deleted = await dispatcher.SendCommandAsync(new DeleteErrorMessageCommand(Sales, ModuleQueue.PoisonQueue, id));
+            var again = await dispatcher.SendCommandAsync(new DeleteErrorMessageCommand(Sales, ModuleQueue.PoisonQueue, id));
 
             Assert.True(deleted.IsSuccess);
             Assert.Equal(QueueAdministrationCodes.MessageNotFound, again.Result);
-            Assert.Equal(0, await ErrorQueueMonitor(provider, Sales).CountAsync(CancellationToken.None));
+            Assert.Equal(0, await PoisonQueueMonitor(provider, Sales).CountAsync(CancellationToken.None));
         }
 
         /// <summary>Requeueing delivers the event to the module's inbox again and removes it from the error queue.</summary>
@@ -150,12 +190,12 @@ namespace Polochon.Tests.Messaging
             var id = await FailAsync(provider, "requeued");
             var dispatcher = provider.GetRequiredService<IPolochonDispatcher>();
 
-            var requeued = await dispatcher.SendCommandAsync(new RequeueErrorMessageCommand(Sales, id));
+            var requeued = await dispatcher.SendCommandAsync(new RequeueErrorMessageCommand(Sales, ModuleQueue.PoisonQueue, id));
             var statistics = await dispatcher.SendQueryAsync(new GetQueueStatisticsQuery(Sales));
             var inbox = await dispatcher.SendQueryAsync(new PeekQueueMessagesQuery(Sales, ModuleQueue.Inbox));
 
             Assert.True(requeued.IsSuccess);
-            Assert.Equal(0, statistics.ErrorQueue.Count);
+            Assert.Equal(0, statistics.PoisonQueue.Count);
             Assert.Contains("requeued", Assert.Single(inbox.Messages).Content, StringComparison.Ordinal);
         }
 
@@ -164,16 +204,16 @@ namespace Polochon.Tests.Messaging
         public async Task RequeueKeepsUnreadableMessage()
         {
             await using var provider = await StartAsync();
-            await ErrorQueue(provider, Sales).PublishUnreadableMessageAsync(
+            await PoisonQueue(provider, Sales).PublishUnreadableMessageAsync(
                 new UnreadableMessage("inbox", "source-id", "Unknown.Type, Unknown", "{}", 3),
                 new InvalidOperationException("unreadable"),
                 CancellationToken.None);
-            var id = Assert.Single((await ErrorQueueMonitor(provider, Sales).PeekAsync(null, 10, CancellationToken.None)).Messages).Id;
+            var id = Assert.Single((await PoisonQueueMonitor(provider, Sales).PeekAsync(null, 10, CancellationToken.None)).Messages).Id;
 
-            var result = await provider.GetRequiredService<IPolochonDispatcher>().SendCommandAsync(new RequeueErrorMessageCommand(Sales, id));
+            var result = await provider.GetRequiredService<IPolochonDispatcher>().SendCommandAsync(new RequeueErrorMessageCommand(Sales, ModuleQueue.PoisonQueue, id));
 
             Assert.Equal(QueueAdministrationCodes.MessageNotRequeueable, result.Result);
-            Assert.Equal(1, await ErrorQueueMonitor(provider, Sales).CountAsync(CancellationToken.None));
+            Assert.Equal(1, await PoisonQueueMonitor(provider, Sales).CountAsync(CancellationToken.None));
         }
 
         /// <summary>Purging deletes the messages failed before a time, or all of them.</summary>
@@ -185,14 +225,14 @@ namespace Polochon.Tests.Messaging
             _ = await FailAsync(provider, "second");
             var dispatcher = provider.GetRequiredService<IPolochonDispatcher>();
 
-            var none = await dispatcher.SendCommandAsync(new PurgeErrorQueueCommand(Sales, DateTimeOffset.UtcNow.AddHours(-1)));
-            var kept = await ErrorQueueMonitor(provider, Sales).CountAsync(CancellationToken.None);
-            var all = await dispatcher.SendCommandAsync(new PurgeErrorQueueCommand(Sales));
+            var none = await dispatcher.SendCommandAsync(new PurgeErrorQueueCommand(Sales, ModuleQueue.PoisonQueue, DateTimeOffset.UtcNow.AddHours(-1)));
+            var kept = await PoisonQueueMonitor(provider, Sales).CountAsync(CancellationToken.None);
+            var all = await dispatcher.SendCommandAsync(new PurgeErrorQueueCommand(Sales, ModuleQueue.PoisonQueue));
 
             Assert.True(none.IsSuccess);
             Assert.Equal(2, kept);
             Assert.True(all.IsSuccess);
-            Assert.Equal(0, await ErrorQueueMonitor(provider, Sales).CountAsync(CancellationToken.None));
+            Assert.Equal(0, await PoisonQueueMonitor(provider, Sales).CountAsync(CancellationToken.None));
         }
 
         private const string Sales = "sales";
@@ -201,8 +241,8 @@ namespace Polochon.Tests.Messaging
 
         private static async Task<string> FailAsync(IServiceProvider provider, string payload)
         {
-            await ErrorQueue(provider, Sales).PublishFailedMessageAsync(new TestIntegrationEvent(payload), new InvalidOperationException("boom"), CancellationToken.None);
-            var page = await ErrorQueueMonitor(provider, Sales).PeekAsync(null, 100, CancellationToken.None);
+            await PoisonQueue(provider, Sales).PublishFailedMessageAsync(new TestIntegrationEvent(payload), new InvalidOperationException("boom"), CancellationToken.None);
+            var page = await PoisonQueueMonitor(provider, Sales).PeekAsync(null, 100, CancellationToken.None);
             return page.Messages.Single(x => x.Content.Contains(payload, StringComparison.Ordinal)).Id;
         }
 
@@ -211,9 +251,9 @@ namespace Polochon.Tests.Messaging
 
         private static IOutboxWriter Outbox(IServiceProvider provider, string name) => Module(provider, name).GetRequiredService<IOutboxWriter>();
 
-        private static IErrorQueue ErrorQueue(IServiceProvider provider, string name) => Module(provider, name).GetRequiredService<IErrorQueue>();
+        private static IPoisonQueue PoisonQueue(IServiceProvider provider, string name) => Module(provider, name).GetRequiredService<IPoisonQueue>();
 
-        private static IErrorQueueMonitor ErrorQueueMonitor(IServiceProvider provider, string name) => Module(provider, name).GetRequiredService<IErrorQueueMonitor>();
+        private static IPoisonQueueMonitor PoisonQueueMonitor(IServiceProvider provider, string name) => Module(provider, name).GetRequiredService<IPoisonQueueMonitor>();
 
         private static async Task<ServiceProvider> StartAsync(bool withPolicy = true)
         {
@@ -246,7 +286,7 @@ namespace Polochon.Tests.Messaging
             public ValueTask<IReadOnlyList<ValidationError>> ValidateAsync(IQueueAdministrationRequest request, CancellationToken cancellationToken)
             {
                 // Resolved in the request's scope, from the module's container.
-                Assert.NotNull(moduleServices.GetService<IErrorQueueMonitor>());
+                Assert.NotNull(moduleServices.GetService<IPoisonQueueMonitor>());
 
                 return ValueTask.FromResult<IReadOnlyList<ValidationError>>(
                     Enabled && request is not IQuery<object>

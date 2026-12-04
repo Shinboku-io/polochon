@@ -10,7 +10,7 @@ namespace Polochon.Messaging.AzureQueue
 {
     /// <summary>
     /// Azure Storage Queue-backed <see cref="IInbox"/>. A message leaves the queue only once its
-    /// outcome is written: deleted once handled, or written to the module's <see cref="IErrorQueue"/>
+    /// outcome is written: deleted once handled, or written to the module's <see cref="IPoisonQueue"/>
     /// and then deleted when it is invalid. A valid message whose handling fails is never deleted
     /// nor dead-lettered: it is hidden for <see cref="PersistentInboxOptions.RetryDelay"/> and
     /// received again.
@@ -39,7 +39,7 @@ namespace Polochon.Messaging.AzureQueue
 
         private readonly IQueueClientProxyFactory queueClientProxy;
         private readonly PersistentInboxOptions options;
-        private readonly IErrorQueue errorQueue;
+        private readonly IPoisonQueue errorQueue;
         private readonly ILogger<AzureQueueInbox> logger;
         private readonly TimeProvider timeProvider;
         private readonly JsonSerializerOptions internalJsonOptions = AzureQueueMonitoring.CreateJsonOptions();
@@ -49,12 +49,12 @@ namespace Polochon.Messaging.AzureQueue
         /// </summary>
         /// <param name="queueClientProxy">Creates the proxy used to talk to the inbox queue.</param>
         /// <param name="options">The queue endpoint and name this inbox reads from and writes to, and its delays.</param>
-        /// <param name="errorQueue">Where an invalid or abandoned message is written before it is deleted: the module's error queue.</param>
+        /// <param name="errorQueue">Where an invalid or abandoned message is written before it is deleted: the module's poison queue.</param>
         /// <param name="logger">Logger, resolved through the standard Microsoft.Extensions.Logging pipeline.</param>
         /// <param name="timeProvider">Paces the renewal of a received message's visibility. Defaults to <see cref="TimeProvider.System"/>.</param>
         /// <exception cref="ArgumentNullException">A required argument is <c>null</c>.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="options"/> is invalid - see <see cref="PersistentInboxOptions"/>.</exception>
-        public AzureQueueInbox(IQueueClientProxyFactory queueClientProxy, PersistentInboxOptions options, IErrorQueue errorQueue, ILogger<AzureQueueInbox> logger, TimeProvider? timeProvider = null)
+        public AzureQueueInbox(IQueueClientProxyFactory queueClientProxy, PersistentInboxOptions options, IPoisonQueue errorQueue, ILogger<AzureQueueInbox> logger, TimeProvider? timeProvider = null)
         {
             ArgumentNullException.ThrowIfNull(queueClientProxy);
             ArgumentNullException.ThrowIfNull(options);
@@ -135,7 +135,7 @@ namespace Polochon.Messaging.AzureQueue
         }
 
         /// <inheritdoc/>
-        /// <exception cref="Exception">The inbox queue could not be read, or the error queue could not be written to.</exception>
+        /// <exception cref="Exception">The inbox queue could not be read, or the poison queue could not be written to.</exception>
         public async IAsyncEnumerable<InboxMessage> ReceiveMessagesAsync([EnumeratorCancellation] CancellationToken cancellationToken)
         {
             var queueClient = GetClientProxy();
@@ -202,7 +202,7 @@ namespace Polochon.Messaging.AzureQueue
         /// requested (or the enumeration reaches the end), and kept in the queue if the caller's
         /// loop stops before - e.g. its body throws - so it is received again later.
         /// </remarks>
-        /// <exception cref="Exception">The inbox queue could not be read, or the error queue could not be written to.</exception>
+        /// <exception cref="Exception">The inbox queue could not be read, or the poison queue could not be written to.</exception>
         public async IAsyncEnumerable<IIntegrationEvent> ReadAllMessagesAsync([EnumeratorCancellation] CancellationToken cancellationToken)
         {
             await foreach (var received in ReceiveMessagesAsync(cancellationToken))
@@ -263,7 +263,7 @@ namespace Polochon.Messaging.AzureQueue
             var (message, envelope, _) = Read(raw);
             try
             {
-                // Written to the error queue first: if that fails, the message stays in the inbox.
+                // Written to the poison queue first: if that fails, the message stays in the inbox.
                 if (message is not null)
                 {
                     await errorQueue.PublishFailedMessageAsync(message, abandoned, cancellationToken);
@@ -337,13 +337,13 @@ namespace Polochon.Messaging.AzureQueue
         }
 
         /// <summary>
-        /// Writes a message that cannot be read to the error queue, as it was received, then deletes
-        /// it. If the error queue fails, the exception propagates and the message stays in the
+        /// Writes a message that cannot be read to the poison queue, as it was received, then deletes
+        /// it. If the poison queue fails, the exception propagates and the message stays in the
         /// inbox queue, visible again once its visibility timeout expires.
         /// </summary>
         private async Task DeadLetterUnreadableAsync(IQueueClientProxy queueClient, QueueMessage raw, string? messageType, Exception reason, CancellationToken cancellationToken)
         {
-            logger.LogWarning(reason, "Inbox message {MessageId} in queue {InboxQueueName} cannot be read: moving it to the error queue", raw.MessageId, options.InboxQueueName);
+            logger.LogWarning(reason, "Inbox message {MessageId} in queue {InboxQueueName} cannot be read: moving it to the poison queue", raw.MessageId, options.InboxQueueName);
 
             await errorQueue.PublishUnreadableMessageAsync(Unreadable(raw, messageType), reason, cancellationToken);
             _ = await queueClient.DeleteMessageAsync(raw.MessageId, raw.PopReceipt, CancellationToken.None);
@@ -400,7 +400,7 @@ namespace Polochon.Messaging.AzureQueue
                 ThrowIfSettled();
                 await StopRenewalAsync();
 
-                // Throws if the error queue fails: the message is not deleted, and stays in the queue.
+                // Throws if the poison queue fails: the message is not deleted, and stays in the queue.
                 await inbox.errorQueue.PublishFailedMessageAsync(Message, reason, cancellationToken);
 
                 _ = await queue.DeleteMessageAsync(messageId, popReceipt, CancellationToken.None);

@@ -16,7 +16,7 @@ builder.Services.AddModule<SalesModule>()
     {
         QueueEndpoint = "https://myaccount.queue.core.windows.net", // or "UseDevelopmentStorage=true" for Azurite
         InboxQueueName = "sales-inbox",
-        ErrorQueueName = "sales-errors",
+        PoisonQueueName = "sales-errors",
     })
     .WithInboxProcessing();
 ```
@@ -44,7 +44,7 @@ Queues are reached with a `DefaultAzureCredential` that follows the `AZURE_TOKEN
 |---|---|---|
 | `QueueEndpoint` | required | The queue service endpoint, or `UseDevelopmentStorage=true`. |
 | `InboxQueueName` | required | The module's inbox queue. |
-| `ErrorQueueName` | `error-queue` | The module's error queue. |
+| `PoisonQueueName` | `error-queue` | The module's error queue. |
 | `VisibilityTimeout` | 1 minute | How long a received message stays invisible to other readers. 1 second to 7 days. |
 | `RetryDelay` | 30 minutes | How long a message whose handling failed stays hidden. 1 second to 7 days. |
 | `DequeueCountWarningThreshold` | 5 | The dequeue count above which receiving a message logs a warning. Never removes it. |
@@ -52,7 +52,7 @@ Queues are reached with a `DefaultAzureCredential` that follows the `AZURE_TOKEN
 
 ## Monitoring
 
-`IInboxMonitor` and `IErrorQueueMonitor` are limited by what Azure Storage Queues offer (`QueueMonitorCapabilities.None`): an approximate count, the first 32 visible messages with no paging, and abandoning, deleting or requeueing a message only while it is visible. Requeueing rebuilds the failed integration event and writes it to the module's inbox again.
+`IInboxMonitor` and `IPoisonQueueMonitor` are limited by what Azure Storage Queues offer (`QueueMonitorCapabilities.None`): an approximate count, the first 32 visible messages with no paging, and abandoning, deleting or requeueing a message only while it is visible. Requeueing rebuilds the failed integration event and writes it to the module's inbox again.
 
 ## Relaying from other processes
 
@@ -63,6 +63,6 @@ builder.Services.AddInboxFacade<SalesModule>()
     .WithAzureQueueInbox(salesInboxOptions);
 ```
 
-To keep invalid messages in SQL Server instead, register `WithSqlServerErrorQueue` (from `Polochon.Messaging.SqlServer`) after `WithAzureQueueInbox`.
+To keep invalid messages in SQL Server instead, register `WithSqlServerPoisonQueue` (from `Polochon.Messaging.SqlServer`) after `WithAzureQueueInbox`.
 
 See the [repository's README](https://github.com/Shinboku-io/polochon#readme) for the whole message lifecycle.

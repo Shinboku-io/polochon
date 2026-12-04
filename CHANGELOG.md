@@ -16,6 +16,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Polochon.Messaging.AzureQueue`, `Polochon.Validation.FluentValidation` and `Polochon.Serilog`, which
   NuGet reported as missing ("Readme missing"). Every package now includes one. Planned as 0.8.1, never
   released on its own.
+- `EventBusOptions.MaxDeliveryAttempts` (default unlimited): past that many attempts, a message some modules
+  still did not get moves to the outbox's error queue with those modules, instead of being retried
+  again. An operator can requeue it from there, for them only.
+
+### Changed (breaking)
+
+- **Each queue has its own dead-letter queue** (#40). The module's single error queue is split in two
+  pairs of the same durability: the **outbox and its error queue** (messages it could not relay), and
+  the **inbox and its poison queue** (messages the module could not handle).
+  - `IErrorQueue`/`IErrorQueueMonitor` become `IPoisonQueue`/`IPoisonQueueMonitor`, and
+    `MemoryErrorQueue`, `SqlServerErrorQueue`, `AzureQueueErrorQueue` and `ErrorRecord` become
+    `MemoryPoisonQueue`, `SqlServerPoisonQueue`, `AzureQueuePoisonQueue` and `PoisonRecord`.
+  - New `IDeadLetterQueueMonitor` (delete, purge), the base of `IPoisonQueueMonitor` and of the new
+    `IOutboxErrorQueueMonitor`, reached through `IOutboxMonitor.ErrorQueue`. An outbox comes with its
+    error queue: `MemoryOutbox` keeps one in memory, `SqlServerOutbox` a table of the same `DbContext`.
+  - `IOutboxMonitor.AbandonAsync` returns an `AbandonOutcome` (`Abandoned`, `NotFound`, `Leased`) and
+    moves the message to the outbox's error queue with its remaining destinations. A message the event
+    bus is relaying (leased) is left alone.
+  - `IOutboxReader` gains `DeadLetterAsync`, which custom outboxes must implement.
+  - Administration: `ModuleQueue` is now `Outbox`, `OutboxErrors`, `Inbox`, `PoisonQueue`;
+    `ModuleQueueStatistics` reports the four queues; `DeleteErrorMessageCommand`,
+    `RequeueErrorMessageCommand` and `PurgeErrorQueueCommand` take the dead-letter `Queue` they act on;
+    a new failure code `QueueAdministrationCodes.MessageLeased` (-15).
+  - `SqlServerOutbox` no longer takes an error queue: its constructor drops that parameter.
+  - Azure: `PersistentInboxOptions.ErrorQueueName` becomes `PoisonQueueName`. Its default stays
+    `error-queue`, so existing queues are kept.
+- **SQL Server tables follow the database's naming conventions.** `AddPolochonOutbox` and
+  `AddPolochonPoisonQueue` take an options callback (`SqlServerOutboxTables`, `SqlServerPoisonQueueTable`)
+  for the schema, table, column, index and primary key names; their `(schema, tableName)` parameters
+  are gone. Columns are no longer pinned to their property names: a model naming convention (e.g.
+  `EFCore.NamingConventions`) now applies to them, and the queues' raw SQL reads every name from the
+  model. `AddPolochonOutbox` also maps the outbox error queue table (`OutboxErrors`, `OutboxErrorRecord`).
+  `AddPolochonErrorQueue` becomes `AddPolochonPoisonQueue`, whose default table is now `PoisonMessages`,
+  and `WithSqlServerErrorQueue` becomes `WithSqlServerPoisonQueue`. **Add a migration.**
 
 ### Fixed
 
@@ -27,6 +61,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Every process running the event bus must register every module, at least as a facade, and be
   deployed first. **Behavior change:** a destination that was removed for good is retried until an
   administrator abandons the message.
+- **A requeued outbox message no longer goes to the wrong queue and gets lost** (#40). Requeueing a
+  message abandoned from an outbox wrote it to the inbox of the module that published it, which has no
+  handler for it, so it was consumed and deleted. It now goes back to its outbox, for the modules it was
+  still owed to, so the event bus delivers it again. With SQL Server, the message moves between the
+  outbox and its error queue in one transaction, and two concurrent requeues put it back once; a
+  poison message requeued concurrently is also written to the inbox once.
+- Abandoning an outbox message no longer ignores the lease: a message the event bus is relaying, some
+  destinations of which may already have it, is left alone (`AbandonOutcome.Leased`).
 
 ## [0.8.0] - 2026-12-04
 

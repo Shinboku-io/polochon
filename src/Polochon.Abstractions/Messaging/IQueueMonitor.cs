@@ -51,20 +51,28 @@ namespace Polochon.Abstractions.Messaging
 
     /// <summary>
     /// Operator access to a module's outbox (see <see cref="IQueueMonitor"/>), with a way to take a
-    /// message that cannot be delivered out of it.
+    /// message that cannot be delivered out of it, into the outbox's own error queue.
     /// </summary>
     public interface IOutboxMonitor : IQueueMonitor
     {
         /// <summary>
-        /// Moves a message to the module's error queue with <paramref name="reason"/>, then removes
-        /// it from the outbox, so it is no longer delivered.
+        /// The outbox's error queue: the messages it could not relay - unreadable, abandoned, or
+        /// past the event bus's delivery attempts - stored alongside it (in the same database for a
+        /// durable outbox), so they can be requeued to this outbox.
+        /// </summary>
+        IOutboxErrorQueueMonitor ErrorQueue { get; }
+
+        /// <summary>
+        /// Moves a pending message to the outbox's <see cref="ErrorQueue"/> with
+        /// <paramref name="reason"/>, keeping the modules it is still to be delivered to, so it is
+        /// no longer relayed. A message the event bus is relaying right now is left alone.
         /// </summary>
         /// <param name="messageId">The message's <see cref="MonitoredMessage.Id"/>.</param>
         /// <param name="reason">Why it is abandoned, recorded with it in the error queue.</param>
         /// <param name="cancellationToken">The cancellation token.</param>
-        /// <returns><c>true</c> if the message was abandoned; <c>false</c> if it is not in the outbox (any more).</returns>
+        /// <returns>What was done: abandoned, not found, or left because it is being relayed.</returns>
         /// <exception cref="Exception">The error queue could not be written to: the message stays in the outbox.</exception>
-        ValueTask<bool> AbandonAsync(string messageId, string reason, CancellationToken cancellationToken);
+        ValueTask<AbandonOutcome> AbandonAsync(string messageId, string reason, CancellationToken cancellationToken);
     }
 
     /// <summary>
@@ -74,47 +82,33 @@ namespace Polochon.Abstractions.Messaging
     public interface IInboxMonitor : IQueueMonitor
     {
         /// <summary>
-        /// Moves a message to the module's error queue with <paramref name="reason"/>, then removes
+        /// Moves a message to the module's poison queue with <paramref name="reason"/>, then removes
         /// it from the inbox, so it is no longer handled.
         /// </summary>
         /// <param name="messageId">The message's <see cref="MonitoredMessage.Id"/>.</param>
-        /// <param name="reason">Why it is abandoned, recorded with it in the error queue.</param>
+        /// <param name="reason">Why it is abandoned, recorded with it in the poison queue.</param>
         /// <param name="cancellationToken">The cancellation token.</param>
         /// <returns><c>true</c> if the message was abandoned; <c>false</c> if it is not in the inbox (any more), or cannot be reached (see <see cref="QueueMonitorCapabilities.AbandonAny"/>).</returns>
-        /// <exception cref="Exception">The error queue could not be written to: the message stays in the inbox.</exception>
+        /// <exception cref="Exception">The poison queue could not be written to: the message stays in the inbox.</exception>
         ValueTask<bool> AbandonAsync(string messageId, string reason, CancellationToken cancellationToken);
     }
 
-    /// <summary>Operator access to a module's error queue (see <see cref="IQueueMonitor"/>).</summary>
-    public interface IErrorQueueMonitor : IQueueMonitor
+    /// <summary>
+    /// Operator access to a dead-letter queue (see <see cref="IQueueMonitor"/>): an outbox's error
+    /// queue (<see cref="IOutboxErrorQueueMonitor"/>) or an inbox's poison queue
+    /// (<see cref="IPoisonQueueMonitor"/>), whose messages wait for an operator to delete or
+    /// requeue them.
+    /// </summary>
+    public interface IDeadLetterQueueMonitor : IQueueMonitor
     {
-        /// <summary>Deletes a message from the error queue for good.</summary>
+        /// <summary>Deletes a message from the queue for good.</summary>
         /// <param name="messageId">The message's <see cref="MonitoredMessage.Id"/>.</param>
         /// <param name="cancellationToken">The cancellation token.</param>
-        /// <returns><c>true</c> if the message was deleted; <c>false</c> if it is not in the error queue (any more).</returns>
+        /// <returns><c>true</c> if the message was deleted; <c>false</c> if it is not in the queue (any more).</returns>
         ValueTask<bool> DeleteAsync(string messageId, CancellationToken cancellationToken);
 
         /// <summary>
-        /// Delivers a message of the error queue again: rebuilds the integration event it holds,
-        /// writes it to <paramref name="inbox"/>, then deletes it from the error queue. The message
-        /// stays in the error queue when it cannot be rebuilt, the inbox rejects it, or writing it
-        /// fails.
-        /// </summary>
-        /// <remarks>
-        /// At least once: if deleting it fails once it is written, it is both in the inbox and still
-        /// in the error queue - handlers being idempotent, requeueing it again is harmless. The
-        /// default implementation throws <see cref="NotSupportedException"/>.
-        /// </remarks>
-        /// <param name="messageId">The message's <see cref="MonitoredMessage.Id"/>.</param>
-        /// <param name="inbox">The inbox to write the event to, usually the module's own.</param>
-        /// <param name="cancellationToken">The cancellation token.</param>
-        /// <returns>Whether the message was requeued, and why not.</returns>
-        /// <exception cref="NotSupportedException">This error queue cannot requeue its messages.</exception>
-        ValueTask<RequeueResult> RequeueAsync(string messageId, IInboxWriter inbox, CancellationToken cancellationToken)
-            => throw new NotSupportedException($"{GetType().Name} cannot requeue its messages.");
-
-        /// <summary>
-        /// Deletes for good every message of the error queue that failed before
+        /// Deletes for good every message of the queue that failed before
         /// <paramref name="failedBefore"/>, or every message when it is <c>null</c>.
         /// </summary>
         /// <remarks>
@@ -150,6 +144,64 @@ namespace Polochon.Abstractions.Messaging
         }
     }
 
+    /// <summary>
+    /// Operator access to an outbox's error queue (see <see cref="IOutboxMonitor.ErrorQueue"/>):
+    /// the integration events the outbox could not relay, each with the modules it was still to
+    /// be delivered to (<see cref="MonitoredMessage.Destinations"/>).
+    /// </summary>
+    public interface IOutboxErrorQueueMonitor : IDeadLetterQueueMonitor
+    {
+        /// <summary>
+        /// Puts a message of the error queue back into its outbox, for the modules it was still to
+        /// be delivered to (all of those handling it when it was never dispatched), then deletes it
+        /// from the error queue - atomically for a durable outbox. The event bus then relays it
+        /// again; the module that published it never receives it.
+        /// </summary>
+        /// <param name="messageId">The message's <see cref="MonitoredMessage.Id"/>.</param>
+        /// <param name="cancellationToken">The cancellation token.</param>
+        /// <returns>Whether the message was requeued, and why not.</returns>
+        ValueTask<RequeueResult> RequeueAsync(string messageId, CancellationToken cancellationToken);
+    }
+
+    /// <summary>
+    /// Operator access to an inbox's poison queue (see <see cref="IPoisonQueue"/>): the integration
+    /// events the module could not handle.
+    /// </summary>
+    public interface IPoisonQueueMonitor : IDeadLetterQueueMonitor
+    {
+        /// <summary>
+        /// Delivers a message of the poison queue again: rebuilds the integration event it holds,
+        /// writes it to <paramref name="inbox"/>, then deletes it from the poison queue. The message
+        /// stays in the poison queue when it cannot be rebuilt, the inbox rejects it, or writing it
+        /// fails.
+        /// </summary>
+        /// <remarks>
+        /// At least once: if deleting it fails once it is written, it is both in the inbox and still
+        /// in the poison queue - handlers being idempotent, requeueing it again is harmless. The
+        /// default implementation throws <see cref="NotSupportedException"/>.
+        /// </remarks>
+        /// <param name="messageId">The message's <see cref="MonitoredMessage.Id"/>.</param>
+        /// <param name="inbox">The inbox to write the event to: the module's own.</param>
+        /// <param name="cancellationToken">The cancellation token.</param>
+        /// <returns>Whether the message was requeued, and why not.</returns>
+        /// <exception cref="NotSupportedException">This poison queue cannot requeue its messages.</exception>
+        ValueTask<RequeueResult> RequeueAsync(string messageId, IInboxWriter inbox, CancellationToken cancellationToken)
+            => throw new NotSupportedException($"{GetType().Name} cannot requeue its messages.");
+    }
+
+    /// <summary>What <see cref="IOutboxMonitor.AbandonAsync"/> did with a message.</summary>
+    public enum AbandonOutcome
+    {
+        /// <summary>The message was moved to the error queue.</summary>
+        Abandoned,
+
+        /// <summary>No pending message has this id (any more).</summary>
+        NotFound,
+
+        /// <summary>The event bus is relaying the message right now (it holds its lease); it stays. Try again later.</summary>
+        Leased,
+    }
+
     /// <summary>What an <see cref="IQueueMonitor"/> can provide.</summary>
     [Flags]
     public enum QueueMonitorCapabilities
@@ -181,13 +233,13 @@ namespace Polochon.Abstractions.Messaging
     /// <param name="MaxAttempt">The highest attempt number among the messages; <c>null</c> when the queue is empty or cannot tell.</param>
     public sealed record QueueStatistics(long Count, bool IsExactCount, DateTimeOffset? OldestEnqueuedAt, long? Waiting, int? MaxAttempt);
 
-    /// <summary>What <see cref="IErrorQueueMonitor.RequeueAsync"/> did with a message.</summary>
+    /// <summary>What a dead-letter queue's <c>RequeueAsync</c> did with a message.</summary>
     public enum RequeueOutcome
     {
-        /// <summary>The event was written to the inbox and deleted from the error queue.</summary>
+        /// <summary>The message is back in its queue (the inbox or the outbox) and was deleted from the dead-letter queue.</summary>
         Requeued,
 
-        /// <summary>No message has this id in the error queue (any more).</summary>
+        /// <summary>No message has this id in the dead-letter queue (any more).</summary>
         NotFound,
 
         /// <summary>The message cannot be rebuilt as an integration event (unknown type, unreadable content); it stays.</summary>
@@ -197,7 +249,7 @@ namespace Polochon.Abstractions.Messaging
         RejectedByInbox,
     }
 
-    /// <summary>The outcome of <see cref="IErrorQueueMonitor.RequeueAsync"/>.</summary>
+    /// <summary>The outcome of a dead-letter queue's <c>RequeueAsync</c>.</summary>
     /// <param name="Outcome">What was done with the message.</param>
     /// <param name="Reason">Why it was not requeued; <c>null</c> when it was.</param>
     public sealed record RequeueResult(RequeueOutcome Outcome, string? Reason = null)
@@ -205,7 +257,7 @@ namespace Polochon.Abstractions.Messaging
         /// <summary>The message was requeued.</summary>
         public static RequeueResult Requeued { get; } = new(RequeueOutcome.Requeued);
 
-        /// <summary>The message is not in the error queue.</summary>
+        /// <summary>The message is not in the dead-letter queue.</summary>
         public static RequeueResult NotFound { get; } = new(RequeueOutcome.NotFound);
     }
 

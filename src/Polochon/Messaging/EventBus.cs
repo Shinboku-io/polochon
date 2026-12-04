@@ -204,6 +204,22 @@ namespace Polochon.Messaging
                 {
                     await module.Outbox.CompleteAsync(pending, token);
                 }
+                else if (options.MaxDeliveryAttempts is { } maxAttempts && pending.Attempt >= maxAttempts)
+                {
+                    // Not dropped: visible in the outbox's error queue, and requeueable for these modules only.
+                    logger.LogError(
+                        "Message {MessageType} ({MessageId}) of module {Module} was not delivered to {Destinations} after {Attempts} attempts: moved to the outbox error queue",
+                        item.GetType(),
+                        pending.MessageId,
+                        module.Name,
+                        remaining,
+                        pending.Attempt);
+                    await module.Outbox.DeadLetterAsync(
+                        pending,
+                        remaining,
+                        new InvalidOperationException($"Not delivered to {string.Join(", ", remaining)} after {pending.Attempt} attempts (EventBusOptions.MaxDeliveryAttempts)."),
+                        token);
+                }
                 else
                 {
                     await module.Outbox.RetryLaterAsync(pending, delay!.Value, remaining, token);

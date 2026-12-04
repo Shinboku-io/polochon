@@ -349,7 +349,7 @@ A message is never dropped silently: it leaves a queue only once delivered or ha
    - **invalid**, meaning it cannot be deserialized, or its handling throws `PoisonMessageException` or `MessageValidationException`, or the command an `IntegrationEventToCommandHandler` mapped it to fails in a way its `IsPoison(CommandResult)` calls poison (a validation failure by default): written to the error queue, then removed. If the error queue fails, it stays in the inbox;
    - any other failure: kept (`RetryLaterAsync`), at the end of the queue and hidden for the inbox's retry delay (30 min by default). The drain goes on, but stops after `InboxProcessingOptions.MaxConsecutiveFailures` (3) failures in a row.
 
-**Monitoring.** Every outbox, inbox and error queue can be monitored from its module (`module.GetRequiredService<IOutboxMonitor>()`, `IInboxMonitor`, `IErrorQueueMonitor`):
+**Monitoring.** Every outbox, inbox and error queue can be monitored from its module (`module.GetRequiredService<IOutboxMonitor>()`, `IInboxMonitor`, `IPoisonQueueMonitor`):
 
 - `CountAsync`;
 - `PeekAsync`, paged by cursor, which also shows messages waiting for a retry, with their `VisibleAt`, `LastError` and remaining destinations;
@@ -392,7 +392,7 @@ The policy is resolved in the request's scope, from the module's container, and 
 - gauges `polochon.messaging.memory.pending`, `.waiting`, `.oldest_age` and `.max_attempt`;
 - the counter `polochon.messaging.postponed`, tagged `polochon.queue`.
 
-`MemoryErrorQueue` keeps the last 1,000 messages.
+`MemoryPoisonQueue` keeps the last 1,000 messages.
 
 ### Relaying to a module hosted elsewhere: inbox facades
 
@@ -597,14 +597,14 @@ protected override void OnModelCreating(ModelBuilder modelBuilder)
 {
     modelBuilder.HasDefaultSchema("orders");
     modelBuilder.AddPolochonOutbox();
-    modelBuilder.AddPolochonErrorQueue(); // optional: a durable error queue
+    modelBuilder.AddPolochonPoisonQueue(); // optional: a durable error queue
 }
 
 // At registration:
 services.AddModule<OrdersModule>()
     .WithSqlServer<OrdersModule, OrdersDbContext>(connectionString)
     .WithSqlServerOutbox<OrdersModule, OrdersDbContext>()
-    .WithSqlServerErrorQueue<OrdersModule, OrdersDbContext>();
+    .WithSqlServerPoisonQueue<OrdersModule, OrdersDbContext>();
 ```
 
 `UnitOfWork<TContext>` then checks each integration event (it must come back unchanged after a JSON round trip) and saves it **in the same transaction** as the changes that raised it. The event bus relays it **at least once**:
@@ -614,7 +614,7 @@ services.AddModule<OrdersModule>()
 - a message is never dropped: only a row that cannot be read back, or one abandoned from the monitor, goes to the error queue;
 - processed messages are deleted after `Retention` (default 1 day), during reads.
 
-The SQL Server error queue keeps invalid and abandoned messages in a table of the module's database until they are deleted, requeued or purged from its monitor. Both check, when the module initializes, that their table is mapped in the context: a missing `AddPolochonOutbox()`/`AddPolochonErrorQueue()` fails the host's startup with how to fix it, not the first message. See the package README for every option.
+The SQL Server error queue keeps invalid and abandoned messages in a table of the module's database until they are deleted, requeued or purged from its monitor. Both check, when the module initializes, that their table is mapped in the context: a missing `AddPolochonOutbox()`/`AddPolochonPoisonQueue()` fails the host's startup with how to fix it, not the first message. See the package README for every option.
 
 ## Repository layout
 

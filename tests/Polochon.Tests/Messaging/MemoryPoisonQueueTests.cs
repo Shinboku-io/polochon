@@ -6,16 +6,16 @@ using Xunit;
 namespace Polochon.Tests.Messaging
 {
     /// <summary>
-    /// Tests for <see cref="MemoryErrorQueue"/>: the default, in-memory <c>IErrorQueue</c> every
+    /// Tests for <see cref="MemoryPoisonQueue"/>: the default, in-memory <c>IPoisonQueue</c> every
     /// module gets out of the box.
     /// </summary>
-    public sealed class MemoryErrorQueueTests
+    public sealed class MemoryPoisonQueueTests
     {
         /// <summary>A published failure is recorded, along with the exception that caused it.</summary>
         [Fact]
         public async Task PublishFailedMessageAsync_RecordsMessageAndException()
         {
-            var errorQueue = new MemoryErrorQueue(NullLogger<MemoryErrorQueue>.Instance);
+            var errorQueue = new MemoryPoisonQueue(NullLogger<MemoryPoisonQueue>.Instance);
             var message = new TestIntegrationEvent("payload");
             var exception = new InvalidOperationException("handler blew up");
 
@@ -30,7 +30,7 @@ namespace Polochon.Tests.Messaging
         [Fact]
         public async Task PublishFailedMessageAsync_MultipleFailures_AreRecordedInOrder()
         {
-            var errorQueue = new MemoryErrorQueue(NullLogger<MemoryErrorQueue>.Instance);
+            var errorQueue = new MemoryPoisonQueue(NullLogger<MemoryPoisonQueue>.Instance);
             var first = new TestIntegrationEvent("first");
             var second = new TestIntegrationEvent("second");
 
@@ -44,7 +44,7 @@ namespace Polochon.Tests.Messaging
         [Fact(DisplayName = "The error queue monitor pages through messages and deletes one")]
         public async Task MonitorPagesAndDeletes()
         {
-            var errorQueue = new MemoryErrorQueue(NullLogger<MemoryErrorQueue>.Instance);
+            var errorQueue = new MemoryPoisonQueue(NullLogger<MemoryPoisonQueue>.Instance);
             await errorQueue.PublishFailedMessageAsync(new TestIntegrationEvent("one"), new InvalidOperationException("bad one"), CancellationToken.None);
             await errorQueue.PublishUnreadableMessageAsync(new Abstractions.Messaging.UnreadableMessage("inbox", "42", "Gone.Type, Gone", "{}", 3), new InvalidOperationException("bad two"), CancellationToken.None);
 
@@ -67,13 +67,13 @@ namespace Polochon.Tests.Messaging
         [Fact(DisplayName = "The in-memory error queue keeps only its last 1000 messages")]
         public async Task KeepsOnlyTheLastMessages()
         {
-            var errorQueue = new MemoryErrorQueue(NullLogger<MemoryErrorQueue>.Instance);
-            for (var i = 0; i < MemoryErrorQueue.Capacity + 5; i++)
+            var errorQueue = new MemoryPoisonQueue(NullLogger<MemoryPoisonQueue>.Instance);
+            for (var i = 0; i < MemoryPoisonQueue.Capacity + 5; i++)
             {
                 await errorQueue.PublishFailedMessageAsync(new TestIntegrationEvent($"m{i}"), new InvalidOperationException("x"), CancellationToken.None);
             }
 
-            Assert.Equal(MemoryErrorQueue.Capacity, await errorQueue.CountAsync(CancellationToken.None));
+            Assert.Equal(MemoryPoisonQueue.Capacity, await errorQueue.CountAsync(CancellationToken.None));
             Assert.Equal("m5", ((TestIntegrationEvent)errorQueue.Failures.First().Message).Payload);
         }
     }

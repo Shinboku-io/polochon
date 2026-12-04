@@ -7,16 +7,16 @@ using Xunit;
 namespace Polochon.Messaging.SqlServer.Tests
 {
     /// <summary>
-    /// Tests for <see cref="SqlServerErrorQueue{TContext}"/> against a real SQL Server: invalid and
+    /// Tests for <see cref="SqlServerPoisonQueue{TContext}"/> against a real SQL Server: invalid and
     /// unreadable messages are stored with their content, reason and origin, and can be paged
     /// through and deleted from the monitor. Skipped unless <see cref="SqlServerFixture.ConnectionStringVariable"/> is set.
     /// </summary>
-    public sealed class SqlServerErrorQueueTests : IClassFixture<SqlServerFixture>, IAsyncLifetime
+    public sealed class SqlServerPoisonQueueTests : IClassFixture<SqlServerFixture>, IAsyncLifetime
     {
         private readonly SqlServerFixture fixture;
 
         /// <summary>Creates the tests over the shared database.</summary>
-        public SqlServerErrorQueueTests(SqlServerFixture fixture)
+        public SqlServerPoisonQueueTests(SqlServerFixture fixture)
         {
             this.fixture = fixture;
         }
@@ -25,14 +25,14 @@ namespace Polochon.Messaging.SqlServer.Tests
         public async ValueTask InitializeAsync()
         {
             fixture.RequireSqlServer();
-            _ = await fixture.ExecuteAsync($"DELETE FROM [{OutboxTestDbContext.Schema}].[{ModelBuilderExtensions.DefaultErrorTableName}];");
+            _ = await fixture.ExecuteAsync($"DELETE FROM [{OutboxTestDbContext.Schema}].[{ModelBuilderExtensions.DefaultPoisonTableName}];");
         }
 
         /// <inheritdoc/>
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
         /// <summary>An invalid integration event is stored with its JSON and the reason.</summary>
-        [Fact(DisplayName = "An invalid event is stored in the error queue with its JSON and the reason")]
+        [Fact(DisplayName = "An invalid event is stored in the poison queue with its JSON and the reason")]
         public async Task InvalidEventIsStored()
         {
             var errorQueue = CreateErrorQueue();
@@ -67,8 +67,8 @@ namespace Polochon.Messaging.SqlServer.Tests
             Assert.True(row.FailedAt > DateTime.UtcNow.AddMinutes(-5));
         }
 
-        /// <summary>The monitor pages through the error queue in order, and deletes a message for good.</summary>
-        [Fact(DisplayName = "The error queue monitor pages in order and deletes a message")]
+        /// <summary>The monitor pages through the poison queue in order, and deletes a message for good.</summary>
+        [Fact(DisplayName = "The poison queue monitor pages in order and deletes a message")]
         public async Task MonitorPagesAndDeletes()
         {
             var errorQueue = CreateErrorQueue();
@@ -92,28 +92,29 @@ namespace Polochon.Messaging.SqlServer.Tests
             Assert.Equal(2, await errorQueue.CountAsync(CancellationToken.None));
         }
 
-        /// <summary>The outbox dead-letters an unreadable row into the SQL Server error queue.</summary>
-        [Fact(DisplayName = "An unreadable outbox row lands in the SQL Server error queue")]
-        public async Task UnreadableOutboxRowLandsInTheErrorQueue()
+        /// <summary>
+        /// Two requeues of the same row at once write its event to the inbox once: the row is
+        /// deleted first, in a transaction kept open while the event is written (#40).
+        /// </summary>
+        [Fact(DisplayName = "Concurrent requeues of the same poison row write its event once")]
+        public async Task ConcurrentRequeuesWriteOnce()
         {
             var errorQueue = CreateErrorQueue();
-            var outbox = fixture.CreateOutbox(new SqlServerOutboxOptions { IdlePollInterval = TimeSpan.Zero }, errorQueue);
-            var knownType = JsonRoundTrip.TypeName(typeof(OutboxTestEvent));
-            _ = await fixture.ExecuteAsync($"DELETE FROM {SqlServerFixture.Table};");
-            _ = await fixture.ExecuteAsync(
-                $"INSERT INTO {SqlServerFixture.Table} ([MessageId], [MessageType], [Payload], [Attempts]) VALUES (NEWID(), N'{knownType}', N'not json', 0);");
+            await errorQueue.PublishFailedMessageAsync(new OutboxTestEvent("once"), new InvalidOperationException("handler bug"), CancellationToken.None);
+            var id = Assert.Single((await errorQueue.PeekAsync(null, 10, CancellationToken.None)).Messages).Id;
+            var inbox = new RecordingInboxWriter { Delay = TimeSpan.FromMilliseconds(300) };
 
-            await foreach (var _ in outbox.ReadPendingMessagesAsync(CancellationToken.None))
-            {
-            }
+            var results = await Task.WhenAll(
+                Task.Run(() => errorQueue.RequeueAsync(id, inbox, CancellationToken.None).AsTask()),
+                Task.Run(() => errorQueue.RequeueAsync(id, inbox, CancellationToken.None).AsTask()));
 
-            var message = Assert.Single((await errorQueue.PeekAsync(null, 10, CancellationToken.None)).Messages);
-            Assert.Equal(knownType, message.MessageType);
-            Assert.Equal("not json", message.Content);
+            Assert.Equal([RequeueOutcome.Requeued, RequeueOutcome.NotFound], results.Select(x => x.Outcome).Order());
+            Assert.Single(inbox.Received);
+            Assert.Equal(0, await errorQueue.CountAsync(CancellationToken.None));
         }
 
         /// <summary>Requeueing rebuilds the stored event, writes it to the inbox, then deletes the row.</summary>
-        [Fact(DisplayName = "Requeueing an error queue row writes its event to the inbox, then deletes it")]
+        [Fact(DisplayName = "Requeueing an poison queue row writes its event to the inbox, then deletes it")]
         public async Task RequeueWritesEventThenDeletesRow()
         {
             var errorQueue = CreateErrorQueue();
@@ -154,14 +155,14 @@ namespace Polochon.Messaging.SqlServer.Tests
         }
 
         /// <summary>Purging deletes the rows failed before a time, then every row.</summary>
-        [Fact(DisplayName = "Purging the error queue deletes old rows, then every row")]
+        [Fact(DisplayName = "Purging the poison queue deletes old rows, then every row")]
         public async Task PurgeDeletesOldRowsThenAll()
         {
             var errorQueue = CreateErrorQueue();
             await errorQueue.PublishFailedMessageAsync(new OutboxTestEvent("old"), new InvalidOperationException("x"), CancellationToken.None);
             await errorQueue.PublishFailedMessageAsync(new OutboxTestEvent("recent"), new InvalidOperationException("x"), CancellationToken.None);
             _ = await fixture.ExecuteAsync(
-                $"UPDATE [{OutboxTestDbContext.Schema}].[{ModelBuilderExtensions.DefaultErrorTableName}] SET [FailedAt] = DATEADD(day, -2, SYSUTCDATETIME()) WHERE [Content] LIKE N'%old%';");
+                $"UPDATE [{OutboxTestDbContext.Schema}].[{ModelBuilderExtensions.DefaultPoisonTableName}] SET [FailedAt] = DATEADD(day, -2, SYSUTCDATETIME()) WHERE [Content] LIKE N'%old%';");
 
             var old = await errorQueue.PurgeAsync(DateTimeOffset.UtcNow.AddDays(-1), CancellationToken.None);
             var remaining = Assert.Single((await errorQueue.PeekAsync(null, 10, CancellationToken.None)).Messages);
@@ -173,8 +174,8 @@ namespace Polochon.Messaging.SqlServer.Tests
             Assert.Equal(0, await errorQueue.CountAsync(CancellationToken.None));
         }
 
-        private SqlServerErrorQueue<OutboxTestDbContext> CreateErrorQueue()
-            => new(fixture.Services.GetRequiredService<IServiceScopeFactory>(), NullLogger<SqlServerErrorQueue<OutboxTestDbContext>>.Instance);
+        private SqlServerPoisonQueue<OutboxTestDbContext> CreateErrorQueue()
+            => new(fixture.Services.GetRequiredService<IServiceScopeFactory>(), NullLogger<SqlServerPoisonQueue<OutboxTestDbContext>>.Instance);
 
         /// <summary>Stands in for a module's inbox: records the events written, or rejects them all.</summary>
         private sealed class RecordingInboxWriter : IInboxWriter
@@ -183,12 +184,17 @@ namespace Polochon.Messaging.SqlServer.Tests
 
             public bool Rejects { get; init; }
 
+            public TimeSpan Delay { get; init; }
+
             public List<IIntegrationEvent> Received { get; } = [];
 
-            public ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
+            public async ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
             {
-                Received.Add(message);
-                return ValueTask.CompletedTask;
+                await Task.Delay(Delay, cancellationToken);
+                lock (Received)
+                {
+                    Received.Add(message);
+                }
             }
 
             public MessageValidation Validate(IIntegrationEvent message) => Rejects ? MessageValidation.Invalid(Reason) : MessageValidation.Valid;

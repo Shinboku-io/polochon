@@ -1,4 +1,6 @@
 using System.Runtime.CompilerServices;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 using Polochon.Abstractions.Telemetry;
@@ -12,26 +14,33 @@ namespace Polochon.Messaging
     /// </summary>
     /// <remarks>
     /// A message given back (<see cref="RetryLaterAsync"/>) goes to the end of the queue, readable
-    /// again after its delay; it is never dropped, except from the monitor
-    /// (<see cref="AbandonAsync"/>, which moves it to the error queue). A read only returns the
+    /// again after its delay; it is never dropped: it only leaves for its own error queue
+    /// (<see cref="ErrorQueue"/>), from the monitor (<see cref="AbandonAsync"/>) or from the event
+    /// bus (<see cref="DeadLetterAsync"/>), and can be requeued from there. A read only returns the
     /// messages queued when it started.
     /// </remarks>
     internal sealed class MemoryOutbox : IOutbox, IOutboxMonitor
     {
         private readonly MemoryQueue<IIntegrationEvent> queue;
-        private readonly IErrorQueue errorQueue;
+        private readonly MemoryOutboxErrorQueue errorQueue;
         private readonly MemoryMessagingOptions options;
 
-        public MemoryOutbox(IErrorQueue errorQueue, MemoryMessagingOptions options, IModuleTelemetry? telemetry = null, TimeProvider? timeProvider = null)
+        public MemoryOutbox(MemoryMessagingOptions options, IModuleTelemetry? telemetry = null, TimeProvider? timeProvider = null, ILogger<MemoryOutbox>? logger = null)
         {
-            ArgumentNullException.ThrowIfNull(errorQueue);
             ArgumentNullException.ThrowIfNull(options);
             options.Validate();
 
-            this.errorQueue = errorQueue;
             this.options = options;
-            queue = new("outbox", timeProvider ?? TimeProvider.System, telemetry);
+            var time = timeProvider ?? TimeProvider.System;
+            queue = new("outbox", time, telemetry);
+            errorQueue = new MemoryOutboxErrorQueue((message, destinations) => queue.Enqueue(message, destinations), (ILogger?)logger ?? NullLogger.Instance, time);
         }
+
+        /// <inheritdoc/>
+        public IOutboxErrorQueueMonitor ErrorQueue => errorQueue;
+
+        /// <summary>The error queue, with the events it holds.</summary>
+        internal MemoryOutboxErrorQueue Errors => errorQueue;
 
         public QueueMonitorCapabilities Capabilities => QueueMonitorCapabilities.All;
 
@@ -106,19 +115,34 @@ namespace Polochon.Messaging
         public ValueTask<MessagePage> PeekAsync(string? cursor, int pageSize, CancellationToken cancellationToken)
             => ValueTask.FromResult(MemoryMonitoring.Page(queue, cursor, pageSize));
 
-        public async ValueTask<bool> AbandonAsync(string messageId, string reason, CancellationToken cancellationToken)
+        public ValueTask<AbandonOutcome> AbandonAsync(string messageId, string reason, CancellationToken cancellationToken)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
             ArgumentException.ThrowIfNullOrWhiteSpace(reason);
 
-            if (queue.Find(messageId) is not { } entry)
+            // A message being relayed stays: some destinations may already have it.
+            var outcome = queue.TryTake(messageId, out var entry);
+            if (outcome == AbandonOutcome.Abandoned)
             {
-                return false;
+                errorQueue.Add(entry!.Item, entry.Destinations, Math.Max(entry.Attempt, 1), MemoryMonitoring.Abandoned("outbox", reason));
             }
 
-            // Written to the error queue first: if that fails, the message stays in the outbox.
-            await errorQueue.PublishFailedMessageAsync(entry.Item, MemoryMonitoring.Abandoned("outbox", reason), cancellationToken);
-            return queue.Remove(entry);
+            return ValueTask.FromResult(outcome);
+        }
+
+        public ValueTask DeadLetterAsync(OutboxMessage message, IReadOnlyCollection<string> remainingDestinations, Exception reason, CancellationToken cancellationToken)
+        {
+            var pending = Own(message);
+            ArgumentNullException.ThrowIfNull(remainingDestinations);
+            ArgumentNullException.ThrowIfNull(reason);
+
+            if (queue.Complete(pending.Entry, pending.LeaseId))
+            {
+                errorQueue.Add(pending.Message, [.. remainingDestinations], pending.Attempt, reason);
+            }
+
+            pending.Settled = true;
+            return ValueTask.CompletedTask;
         }
 
         private void ReleaseIfUnsettled(Pending pending)

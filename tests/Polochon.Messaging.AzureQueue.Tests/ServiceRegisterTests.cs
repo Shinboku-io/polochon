@@ -9,7 +9,7 @@ namespace Polochon.Messaging.AzureQueue.Tests
     /// <summary>
     /// Tests for <see cref="ServiceRegister.WithAzureQueueInbox{TModule}"/>: the module-builder
     /// extension that swaps a module's default in-memory <see cref="IInbox"/> and
-    /// <see cref="IErrorQueue"/> for an Azure Storage Queue-backed pair.
+    /// <see cref="IPoisonQueue"/> for an Azure Storage Queue-backed pair.
     /// </summary>
     public sealed class ServiceRegisterTests
     {
@@ -45,7 +45,7 @@ namespace Polochon.Messaging.AzureQueue.Tests
 
         /// <summary>
         /// <c>WithAzureQueueInbox</c> registers the Azure error queue as the module's
-        /// <see cref="IErrorQueue"/>, and each is also resolved as its own monitor.
+        /// <see cref="IPoisonQueue"/>, and each is also resolved as its own monitor.
         /// </summary>
         [Fact(DisplayName = "WithAzureQueueInbox registers the Azure error queue, and both monitors")]
         public async Task WithAzureQueueInboxRegistersErrorQueueAndMonitors()
@@ -59,9 +59,9 @@ namespace Polochon.Messaging.AzureQueue.Tests
             var module = (FakeModule)provider.GetRequiredService<IModularModule>();
             await module.InitializeAsync();
 
-            var errorQueue = Assert.IsType<AzureQueueErrorQueue>(module.GetRequiredService<IErrorQueue>());
+            var errorQueue = Assert.IsType<AzureQueuePoisonQueue>(module.GetRequiredService<IPoisonQueue>());
             Assert.Same(module.GetRequiredService<IInbox>(), module.GetRequiredService<IInboxMonitor>());
-            Assert.Same(errorQueue, module.GetRequiredService<IErrorQueueMonitor>());
+            Assert.Same(errorQueue, module.GetRequiredService<IPoisonQueueMonitor>());
         }
 
         /// <summary><c>WithAzureQueueInbox</c> returns the same builder instance for chaining.</summary>

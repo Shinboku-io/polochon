@@ -79,21 +79,21 @@ namespace Polochon.Messaging.SqlServer.Tests
         }
 
         /// <summary>
-        /// <c>WithSqlServerErrorQueue</c> makes the module's error queue a <see cref="SqlServerErrorQueue{TContext}"/>,
+        /// <c>WithSqlServerPoisonQueue</c> makes the module's error queue a <see cref="SqlServerPoisonQueue{TContext}"/>,
         /// also resolved as its monitor.
         /// </summary>
-        [Fact(DisplayName = "WithSqlServerErrorQueue makes the module's error queue and its monitor the SQL Server error queue")]
+        [Fact(DisplayName = "WithSqlServerPoisonQueue makes the module's error queue and its monitor the SQL Server error queue")]
         public async Task WithSqlServerErrorQueueRegistersErrorQueueAndMonitor()
         {
             var services = new ServiceCollection();
             services.AddLogging();
-            _ = services.AddModule<OutboxTestModule>().WithSqlServerErrorQueue<OutboxTestModule, OutboxTestDbContext>();
+            _ = services.AddModule<OutboxTestModule>().WithSqlServerPoisonQueue<OutboxTestModule, OutboxTestDbContext>();
             await using var provider = services.BuildServiceProvider();
             var module = provider.GetServices<IModularModule>().OfType<OutboxTestModule>().Single();
             await module.InitializeAsync();
 
-            var errorQueue = Assert.IsType<SqlServerErrorQueue<OutboxTestDbContext>>(module.GetRequiredService<IErrorQueue>());
-            Assert.Same(errorQueue, module.GetRequiredService<IErrorQueueMonitor>());
+            var errorQueue = Assert.IsType<SqlServerPoisonQueue<OutboxTestDbContext>>(module.GetRequiredService<IPoisonQueue>());
+            Assert.Same(errorQueue, module.GetRequiredService<IPoisonQueueMonitor>());
         }
 
         /// <summary>A module whose context does not map the outbox table fails at initialization, saying how to fix it.</summary>
@@ -113,18 +113,18 @@ namespace Polochon.Messaging.SqlServer.Tests
         }
 
         /// <summary>A module whose context does not map the error queue table fails at initialization, saying how to fix it.</summary>
-        [Fact(DisplayName = "WithSqlServerErrorQueue on a context without the error table fails the module's initialization")]
+        [Fact(DisplayName = "WithSqlServerPoisonQueue on a context without the error table fails the module's initialization")]
         public async Task ErrorQueueWithoutMappingFailsAtStartup()
         {
             var services = new ServiceCollection();
             services.AddLogging();
-            _ = services.AddModule<UnmappedModule>().WithSqlServerErrorQueue<UnmappedModule, UnmappedDbContext>();
+            _ = services.AddModule<UnmappedModule>().WithSqlServerPoisonQueue<UnmappedModule, UnmappedDbContext>();
             await using var provider = services.BuildServiceProvider();
             var module = provider.GetServices<IModularModule>().OfType<UnmappedModule>().Single();
 
             var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => module.InitializeAsync());
 
-            Assert.Contains("AddPolochonErrorQueue()", exception.Message, StringComparison.Ordinal);
+            Assert.Contains("AddPolochonPoisonQueue()", exception.Message, StringComparison.Ordinal);
         }
 
         /// <summary>A module without any persistence for the context fails at initialization, saying what to register.</summary>
@@ -203,7 +203,6 @@ namespace Polochon.Messaging.SqlServer.Tests
             var outbox = new SqlServerOutbox<UnmappedDbContext>(
                 provider.GetRequiredService<IServiceScopeFactory>(),
                 new SqlServerOutboxOptions(),
-                new RecordingErrorQueue(),
                 NullLogger<SqlServerOutbox<UnmappedDbContext>>.Instance);
             await using var context = await provider.GetRequiredService<IDbContextFactory<UnmappedDbContext>>().CreateDbContextAsync();
 
@@ -247,7 +246,6 @@ namespace Polochon.Messaging.SqlServer.Tests
             => new(
                 provider.GetRequiredService<IServiceScopeFactory>(),
                 new SqlServerOutboxOptions(),
-                new RecordingErrorQueue(),
                 NullLogger<SqlServerOutbox<OutboxTestDbContext>>.Instance);
 
         /// <summary>A module whose context maps neither messaging table.</summary>

@@ -10,7 +10,7 @@ namespace Polochon.Messaging.SqlServer
     /// Building the model needs no database connection.
     /// </summary>
     /// <typeparam name="TContext">The module's EF Core context.</typeparam>
-    /// <typeparam name="TRecord">The entity the component stores (<see cref="OutboxRecord"/> or <see cref="ErrorRecord"/>).</typeparam>
+    /// <typeparam name="TRecord">The entity the component stores (<see cref="OutboxRecord"/> or <see cref="PoisonRecord"/>).</typeparam>
     internal sealed class TableMappingCheck<TContext, TRecord> : IModuleStartupCheck
         where TContext : DbContext
     {

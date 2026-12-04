@@ -88,7 +88,7 @@ namespace Polochon.Messaging
         /// <see cref="DeleteErrorMessageCommand"/>, <see cref="RequeueErrorMessageCommand"/>,
         /// <see cref="PurgeErrorQueueCommand"/>) for this module, as allowed by
         /// <typeparamref name="TPolicy"/>: what a dashboard or admin page sends through the host's
-        /// <c>IPolochonDispatcher</c> to watch and repair the module's outbox, inbox and error queue.
+        /// <c>IPolochonDispatcher</c> to watch and repair the module's outbox and its error queue, inbox and its poison queue.
         /// </summary>
         /// <remarks>
         /// Every module handles these requests, but rejects them all

@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 using Polochon.Abstractions.Modules;
@@ -182,6 +183,42 @@ namespace Polochon.Tests.Messaging
             Assert.Equal(["elsewhere-module", "failing-destination"], retried.Remaining.Order());
         }
 
+        /// <summary>
+        /// Past <see cref="EventBusOptions.MaxDeliveryAttempts"/>, a message some modules still did
+        /// not get is moved to the outbox's error queue with those modules, not retried again.
+        /// </summary>
+        [Fact(DisplayName = "RelayPendingMessagesAsync dead-letters a message past MaxDeliveryAttempts, with its remaining destinations")]
+        public async Task DeadLettersPastMaxDeliveryAttempts()
+        {
+            await using var provider = await StartAsync(s => s.AddModule<FailingDestinationModule>(), MaxDeliveryAttempts(3));
+            var (outbox, destination) = Modules(provider);
+            outbox.EnqueueRetried(new TestIntegrationEvent("given-up"), ["destination", "failing-destination", "elsewhere-module"], attempt: 3);
+
+            await provider.GetRequiredService<EventBus>().RelayPendingMessagesAsync();
+
+            Assert.Empty(outbox.Completed);
+            Assert.Empty(outbox.Retried);
+            var deadLettered = Assert.Single(outbox.DeadLettered);
+            Assert.Equal(["elsewhere-module", "failing-destination"], deadLettered.Remaining.Order());
+            Assert.Contains("MaxDeliveryAttempts", deadLettered.Reason.Message, StringComparison.Ordinal);
+            _ = await destination.ProcessInboxAsync();
+            Assert.Equal(["given-up"], destination.GetRequiredService<Recorder>().Received);
+        }
+
+        /// <summary>Below <see cref="EventBusOptions.MaxDeliveryAttempts"/>, a failed message is retried as usual.</summary>
+        [Fact(DisplayName = "RelayPendingMessagesAsync retries a message below MaxDeliveryAttempts")]
+        public async Task RetriesBelowMaxDeliveryAttempts()
+        {
+            await using var provider = await StartAsync(s => s.AddModule<FailingDestinationModule>(), MaxDeliveryAttempts(3));
+            var (outbox, _) = Modules(provider);
+            outbox.EnqueueRetried(new TestIntegrationEvent("again"), ["failing-destination"], attempt: 2);
+
+            await provider.GetRequiredService<EventBus>().RelayPendingMessagesAsync();
+
+            Assert.Empty(outbox.DeadLettered);
+            Assert.Equal(["failing-destination"], Assert.Single(outbox.Retried).Remaining);
+        }
+
         /// <summary>Invalid bus options are refused.</summary>
         [Fact(DisplayName = "Invalid event bus options are rejected")]
         public void InvalidOptionsAreRejected()
@@ -191,7 +228,11 @@ namespace Polochon.Tests.Messaging
             _ = Assert.Throws<ArgumentOutOfRangeException>(() => new EventBus([], new EventBusOptions { InvalidForInboxRetryDelay = TimeSpan.Zero }, logger));
             _ = Assert.Throws<ArgumentOutOfRangeException>(() => new EventBus([], new EventBusOptions { DeliveryFailureRetryDelay = TimeSpan.Zero }, logger));
             _ = Assert.Throws<ArgumentOutOfRangeException>(() => new EventBus([], new EventBusOptions { UnreachableDestinationRetryDelay = TimeSpan.Zero }, logger));
+            _ = Assert.Throws<ArgumentOutOfRangeException>(() => new EventBus([], new EventBusOptions { MaxDeliveryAttempts = 0 }, logger));
         }
+
+        private static Action<IServiceCollection> MaxDeliveryAttempts(int attempts)
+            => services => services.Replace(ServiceDescriptor.Singleton(new EventBusOptions { MaxDeliveryAttempts = attempts }));
 
         private static (ScriptedOutbox Outbox, DestinationModule Destination) Modules(ServiceProvider provider)
         {
@@ -238,14 +279,22 @@ namespace Polochon.Tests.Messaging
 
             public List<(OutboxMessage Message, TimeSpan Delay, IReadOnlyCollection<string> Remaining)> Retried { get; } = [];
 
+            public List<(OutboxMessage Message, IReadOnlyCollection<string> Remaining, Exception Reason)> DeadLettered { get; } = [];
+
             public ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
             {
                 pending.Enqueue(new OutboxMessage(Guid.NewGuid(), message, 1));
                 return ValueTask.CompletedTask;
             }
 
-            public void EnqueueRetried(IIntegrationEvent message, IReadOnlyCollection<string> destinations)
-                => pending.Enqueue(new OutboxMessage(Guid.NewGuid(), message, 2, destinations));
+            public void EnqueueRetried(IIntegrationEvent message, IReadOnlyCollection<string> destinations, int attempt = 2)
+                => pending.Enqueue(new OutboxMessage(Guid.NewGuid(), message, attempt, destinations));
+
+            public ValueTask DeadLetterAsync(OutboxMessage message, IReadOnlyCollection<string> remainingDestinations, Exception reason, CancellationToken cancellationToken)
+            {
+                DeadLettered.Add((message, remainingDestinations, reason));
+                return ValueTask.CompletedTask;
+            }
 
             public MessageValidation Validate(IIntegrationEvent message) => MessageValidation.Valid;
 

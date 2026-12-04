@@ -45,22 +45,27 @@ namespace Polochon.Messaging.Administration
         internal static CommandResult NotFound(string messageId)
             => CommandResult.Failure(QueueAdministrationCodes.MessageNotFound, [Error(QueueAdministrationCodes.MessageNotFound, $"Message '{messageId}' is not in the queue (any more).", "MessageId")]);
 
+        /// <summary>The dead-letter queue a request names (checked by the guard: the outbox's error queue or the poison queue).</summary>
+        internal static IDeadLetterQueueMonitor DeadLetterQueue(ModuleQueue queue, IOutboxMonitor outbox, IPoisonQueueMonitor poisonQueue)
+            => queue == ModuleQueue.OutboxErrors ? outbox.ErrorQueue : poisonQueue;
+
         internal static ValidationError Error(ResultCode code, string message, string? memberName = null)
             => new() { Code = code, Message = message, MemberName = memberName };
     }
 
-    internal sealed class GetQueueStatisticsHandler(IOutboxMonitor outbox, IInboxMonitor inbox, IErrorQueueMonitor errorQueue)
+    internal sealed class GetQueueStatisticsHandler(IOutboxMonitor outbox, IInboxMonitor inbox, IPoisonQueueMonitor poisonQueue)
         : IQueryHandler<GetQueueStatisticsQuery, ModuleQueueStatistics>
     {
         public async ValueTask<ModuleQueueStatistics> HandleAsync(GetQueueStatisticsQuery request, CancellationToken cancellationToken)
             => new(
                 request.Module,
                 await outbox.GetStatisticsAsync(cancellationToken),
+                await outbox.ErrorQueue.GetStatisticsAsync(cancellationToken),
                 await inbox.GetStatisticsAsync(cancellationToken),
-                await errorQueue.GetStatisticsAsync(cancellationToken));
+                await poisonQueue.GetStatisticsAsync(cancellationToken));
     }
 
-    internal sealed class PeekQueueMessagesHandler(IOutboxMonitor outbox, IInboxMonitor inbox, IErrorQueueMonitor errorQueue)
+    internal sealed class PeekQueueMessagesHandler(IOutboxMonitor outbox, IInboxMonitor inbox, IPoisonQueueMonitor poisonQueue)
         : IQueryHandler<PeekQueueMessagesQuery, MessagePage>
     {
         public ValueTask<MessagePage> HandleAsync(PeekQueueMessagesQuery request, CancellationToken cancellationToken)
@@ -68,8 +73,9 @@ namespace Polochon.Messaging.Administration
             IQueueMonitor monitor = request.Queue switch
             {
                 ModuleQueue.Outbox => outbox,
+                ModuleQueue.OutboxErrors => outbox.ErrorQueue,
                 ModuleQueue.Inbox => inbox,
-                _ => errorQueue,
+                _ => poisonQueue,
             };
 
             return monitor.PeekAsync(request.Cursor, request.PageSize, cancellationToken);
@@ -80,23 +86,30 @@ namespace Polochon.Messaging.Administration
     {
         public async ValueTask<CommandResult> HandleAsync(AbandonQueueMessageCommand command, CancellationToken cancellationToken = default)
         {
-            var abandoned = command.Queue == ModuleQueue.Outbox
+            var outcome = command.Queue == ModuleQueue.Outbox
                 ? await outbox.AbandonAsync(command.MessageId, command.Reason, cancellationToken)
-                : await inbox.AbandonAsync(command.MessageId, command.Reason, cancellationToken);
+                : await inbox.AbandonAsync(command.MessageId, command.Reason, cancellationToken) ? AbandonOutcome.Abandoned : AbandonOutcome.NotFound;
 
-            return abandoned ? CommandResult.Success() : QueueAdministrationHandlers.NotFound(command.MessageId);
+            return outcome switch
+            {
+                AbandonOutcome.Abandoned => CommandResult.Success(),
+                AbandonOutcome.Leased => CommandResult.Failure(
+                    QueueAdministrationCodes.MessageLeased,
+                    [QueueAdministrationHandlers.Error(QueueAdministrationCodes.MessageLeased, $"Message '{command.MessageId}' is being relayed right now: try again once it is settled.", "MessageId")]),
+                _ => QueueAdministrationHandlers.NotFound(command.MessageId),
+            };
         }
     }
 
-    internal sealed class DeleteErrorMessageHandler(IErrorQueueMonitor errorQueue) : ICommandHandler<DeleteErrorMessageCommand>
+    internal sealed class DeleteErrorMessageHandler(IOutboxMonitor outbox, IPoisonQueueMonitor poisonQueue) : ICommandHandler<DeleteErrorMessageCommand>
     {
         public async ValueTask<CommandResult> HandleAsync(DeleteErrorMessageCommand command, CancellationToken cancellationToken = default)
-            => await errorQueue.DeleteAsync(command.MessageId, cancellationToken)
+            => await QueueAdministrationHandlers.DeadLetterQueue(command.Queue, outbox, poisonQueue).DeleteAsync(command.MessageId, cancellationToken)
                 ? CommandResult.Success()
                 : QueueAdministrationHandlers.NotFound(command.MessageId);
     }
 
-    internal sealed class RequeueErrorMessageHandler(IErrorQueueMonitor errorQueue, IInboxWriter inbox, InboxSignal signal)
+    internal sealed class RequeueErrorMessageHandler(IOutboxMonitor outbox, IPoisonQueueMonitor poisonQueue, IInboxWriter inbox, InboxSignal signal)
         : ICommandHandler<RequeueErrorMessageCommand>
     {
         public async ValueTask<CommandResult> HandleAsync(RequeueErrorMessageCommand command, CancellationToken cancellationToken = default)
@@ -104,9 +117,12 @@ namespace Polochon.Messaging.Administration
             RequeueResult result;
             try
             {
-                // Through the signaling writer, as the event bus delivers: an in-process inbox
-                // processor handles the event at once instead of on its next poll.
-                result = await errorQueue.RequeueAsync(command.MessageId, new SignalingInboxWriter(inbox, signal), cancellationToken);
+                // An outbox error goes back to its outbox; a poison message to the inbox, through
+                // the signaling writer as the event bus delivers, so an in-process inbox processor
+                // handles it at once instead of on its next poll.
+                result = command.Queue == ModuleQueue.OutboxErrors
+                    ? await outbox.ErrorQueue.RequeueAsync(command.MessageId, cancellationToken)
+                    : await poisonQueue.RequeueAsync(command.MessageId, new SignalingInboxWriter(inbox, signal), cancellationToken);
             }
             catch (NotSupportedException ex)
             {
@@ -124,11 +140,11 @@ namespace Polochon.Messaging.Administration
         }
     }
 
-    internal sealed class PurgeErrorQueueHandler(IErrorQueueMonitor errorQueue) : ICommandHandler<PurgeErrorQueueCommand>
+    internal sealed class PurgeErrorQueueHandler(IOutboxMonitor outbox, IPoisonQueueMonitor poisonQueue) : ICommandHandler<PurgeErrorQueueCommand>
     {
         public async ValueTask<CommandResult> HandleAsync(PurgeErrorQueueCommand command, CancellationToken cancellationToken = default)
         {
-            _ = await errorQueue.PurgeAsync(command.FailedBefore, cancellationToken);
+            _ = await QueueAdministrationHandlers.DeadLetterQueue(command.Queue, outbox, poisonQueue).PurgeAsync(command.FailedBefore, cancellationToken);
             return CommandResult.Success();
         }
     }

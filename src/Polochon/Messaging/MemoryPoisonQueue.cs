@@ -6,29 +6,29 @@ using Polochon.Abstractions.Messaging;
 namespace Polochon.Messaging
 {
     /// <summary>
-    /// In-memory, non-durable implementation of <see cref="IErrorQueue"/>: logs each message and
-    /// keeps it for inspection through <see cref="IErrorQueueMonitor"/>, for the lifetime of the
+    /// In-memory, non-durable implementation of <see cref="IPoisonQueue"/>: logs each message and
+    /// keeps it for inspection through <see cref="IPoisonQueueMonitor"/>, for the lifetime of the
     /// process. Registered by default for every module, so an invalid message is always recorded
-    /// somewhere, even for a module without a persistent error queue.
+    /// somewhere, even for a module without a durable inbox.
     /// </summary>
     /// <remarks>
     /// Keeps only the last <see cref="Capacity"/> messages, so a stream of invalid messages cannot
     /// exhaust memory: every message is logged as an error, so older ones remain in the logs.
     /// </remarks>
-    internal sealed class MemoryErrorQueue : IErrorQueue, IErrorQueueMonitor
+    internal sealed class MemoryPoisonQueue : IPoisonQueue, IPoisonQueueMonitor
     {
         /// <summary>How many messages are kept in memory; older ones are discarded.</summary>
         public const int Capacity = 1000;
 
         private readonly object gate = new();
         private readonly LinkedList<Failure> failures = new();
-        private readonly ILogger<MemoryErrorQueue> logger;
+        private readonly ILogger<MemoryPoisonQueue> logger;
         private readonly TimeProvider time;
         private long lastSequence;
 
-        public MemoryErrorQueue(ILogger<MemoryErrorQueue>? logger = null, TimeProvider? timeProvider = null)
+        public MemoryPoisonQueue(ILogger<MemoryPoisonQueue>? logger = null, TimeProvider? timeProvider = null)
         {
-            this.logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<MemoryErrorQueue>.Instance;
+            this.logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<MemoryPoisonQueue>.Instance;
             time = timeProvider ?? TimeProvider.System;
         }
 
@@ -64,7 +64,7 @@ namespace Polochon.Messaging
             ArgumentNullException.ThrowIfNull(exception);
 
             Add(new Failure(MemoryMonitoring.TypeName(message), MemoryMonitoring.Content(message), exception, time.GetUtcNow()) { Message = message });
-            logger.LogError(exception, "Message {MessageType} ({MessageId}) moved to the error queue", message.GetType(), message.Id);
+            logger.LogError(exception, "Message {MessageType} ({MessageId}) moved to the poison queue", message.GetType(), message.Id);
 
             return ValueTask.CompletedTask;
         }
@@ -75,7 +75,7 @@ namespace Polochon.Messaging
             ArgumentNullException.ThrowIfNull(exception);
 
             Add(new Failure(message.MessageType, message.Content, exception, time.GetUtcNow()) { Unreadable = message });
-            logger.LogError(exception, "Unreadable message {MessageId} ({MessageType}) from {Source} moved to the error queue", message.MessageId, message.MessageType, message.Source);
+            logger.LogError(exception, "Unreadable message {MessageId} ({MessageType}) from {Source} moved to the poison queue", message.MessageId, message.MessageType, message.Source);
 
             return ValueTask.CompletedTask;
         }

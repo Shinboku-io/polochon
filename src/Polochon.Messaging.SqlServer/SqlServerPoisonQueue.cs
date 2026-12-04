@@ -9,31 +9,31 @@ using Polochon.Abstractions.Messaging;
 namespace Polochon.Messaging.SqlServer
 {
     /// <summary>
-    /// Durable <see cref="IErrorQueue"/> stored in a table of the module's own
-    /// <typeparamref name="TContext"/> (see <see cref="ModelBuilderExtensions.AddPolochonErrorQueue"/>):
+    /// Durable <see cref="IPoisonQueue"/> stored in a table of the module's own
+    /// <typeparamref name="TContext"/> (see <see cref="ModelBuilderExtensions.AddPolochonPoisonQueue"/>):
     /// one row per invalid or abandoned message, with its content, the reason and where it came
-    /// from, kept until deleted from its monitor (<see cref="IErrorQueueMonitor"/>).
+    /// from, kept until deleted from its monitor (<see cref="IPoisonQueueMonitor"/>).
     /// </summary>
     /// <remarks>
     /// Each message is written in a transaction of its own, and the write throws if it fails: the
     /// caller then keeps the message where it was.
     /// </remarks>
-    /// <typeparam name="TContext">The module's EF Core context, which maps the error queue table.</typeparam>
-    public sealed class SqlServerErrorQueue<TContext> : IErrorQueue, IErrorQueueMonitor
+    /// <typeparam name="TContext">The module's EF Core context, which maps the poison queue table.</typeparam>
+    public sealed class SqlServerPoisonQueue<TContext> : IPoisonQueue, IPoisonQueueMonitor
         where TContext : DbContext
     {
         private readonly IServiceScopeFactory scopeFactory;
-        private readonly ILogger<SqlServerErrorQueue<TContext>> logger;
+        private readonly ILogger<SqlServerPoisonQueue<TContext>> logger;
         private readonly JsonSerializerOptions serializerOptions;
 
         /// <summary>
-        /// Initializes a new instance of the <see cref="SqlServerErrorQueue{TContext}"/> class.
+        /// Initializes a new instance of the <see cref="SqlServerPoisonQueue{TContext}"/> class.
         /// </summary>
         /// <param name="scopeFactory">Creates the DI scope each database operation resolves its <see cref="IDbContextFactory{TContext}"/> from.</param>
         /// <param name="logger">Logger, resolved through the standard Microsoft.Extensions.Logging pipeline.</param>
         /// <param name="serializerOptions">How integration events are serialized into the table, or <c>null</c> for <see cref="JsonSerializerDefaults.General"/>.</param>
         /// <exception cref="ArgumentNullException">A required argument is <c>null</c>.</exception>
-        public SqlServerErrorQueue(IServiceScopeFactory scopeFactory, ILogger<SqlServerErrorQueue<TContext>> logger, JsonSerializerOptions? serializerOptions = null)
+        public SqlServerPoisonQueue(IServiceScopeFactory scopeFactory, ILogger<SqlServerPoisonQueue<TContext>> logger, JsonSerializerOptions? serializerOptions = null)
         {
             ArgumentNullException.ThrowIfNull(scopeFactory);
             ArgumentNullException.ThrowIfNull(logger);
@@ -68,7 +68,7 @@ namespace Polochon.Messaging.SqlServer
             }
 
             await AddAsync(
-                new ErrorRecord
+                new PoisonRecord
                 {
                     MessageType = Truncate(JsonRoundTrip.TypeName(message.GetType()), ModelBuilderExtensions.MaxMessageTypeLength),
                     Content = content,
@@ -78,7 +78,7 @@ namespace Polochon.Messaging.SqlServer
                 },
                 cancellationToken);
 
-            logger.LogError(exception, "Message {MessageType} ({MessageId}) moved to the error queue", message.GetType(), message.Id);
+            logger.LogError(exception, "Message {MessageType} ({MessageId}) moved to the poison queue", message.GetType(), message.Id);
         }
 
         /// <inheritdoc/>
@@ -89,7 +89,7 @@ namespace Polochon.Messaging.SqlServer
             ArgumentNullException.ThrowIfNull(exception);
 
             await AddAsync(
-                new ErrorRecord
+                new PoisonRecord
                 {
                     MessageType = Truncate(message.MessageType, ModelBuilderExtensions.MaxMessageTypeLength),
                     Content = message.Content,
@@ -100,7 +100,7 @@ namespace Polochon.Messaging.SqlServer
                 },
                 cancellationToken);
 
-            logger.LogError(exception, "Unreadable message {MessageId} ({MessageType}) from {Source} moved to the error queue", message.MessageId, message.MessageType, message.Source);
+            logger.LogError(exception, "Unreadable message {MessageId} ({MessageType}) from {Source} moved to the poison queue", message.MessageId, message.MessageType, message.Source);
         }
 
         /// <inheritdoc/>
@@ -109,7 +109,7 @@ namespace Polochon.Messaging.SqlServer
             await using var scope = scopeFactory.CreateAsyncScope();
             await using var context = await CreateContextAsync(scope, cancellationToken);
 
-            return await context.Set<ErrorRecord>().LongCountAsync(cancellationToken);
+            return await context.Set<PoisonRecord>().LongCountAsync(cancellationToken);
         }
 
         /// <inheritdoc/>
@@ -126,7 +126,7 @@ namespace Polochon.Messaging.SqlServer
             await using var scope = scopeFactory.CreateAsyncScope();
             await using var context = await CreateContextAsync(scope, cancellationToken);
 
-            var rows = await context.Set<ErrorRecord>().AsNoTracking()
+            var rows = await context.Set<PoisonRecord>().AsNoTracking()
                 .Where(x => x.Sequence > after)
                 .OrderBy(x => x.Sequence)
                 .Take(pageSize + 1)
@@ -161,12 +161,12 @@ namespace Polochon.Messaging.SqlServer
             await using var scope = scopeFactory.CreateAsyncScope();
             await using var context = await CreateContextAsync(scope, cancellationToken);
 
-            return await context.Set<ErrorRecord>().Where(x => x.Id == id).ExecuteDeleteAsync(cancellationToken) > 0;
+            return await context.Set<PoisonRecord>().Where(x => x.Id == id).ExecuteDeleteAsync(cancellationToken) > 0;
         }
 
         /// <inheritdoc/>
         /// <remarks>
-        /// The event is rebuilt from the row's type name and content with this error queue's
+        /// The event is rebuilt from the row's type name and content with this poison queue's
         /// serializer options: a row whose type this process does not know, or whose content does
         /// not read back as that type (e.g. an unreadable outbox row), is
         /// <see cref="RequeueOutcome.Unreadable"/> and stays.
@@ -181,34 +181,47 @@ namespace Polochon.Messaging.SqlServer
                 return RequeueResult.NotFound;
             }
 
-            ErrorRecord? row;
-            await using (var scope = scopeFactory.CreateAsyncScope())
-            await using (var context = await CreateContextAsync(scope, cancellationToken))
+            await using var scope = scopeFactory.CreateAsyncScope();
+            await using var context = await CreateContextAsync(scope, cancellationToken);
+            return await context.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
             {
-                row = await context.Set<ErrorRecord>().AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
-            }
+                context.ChangeTracker.Clear();
+                await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+                var row = await context.Set<PoisonRecord>().SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
+                if (row is null)
+                {
+                    return RequeueResult.NotFound;
+                }
 
-            if (row is null)
-            {
-                return RequeueResult.NotFound;
-            }
+                if (Rebuild(row) is not { } message)
+                {
+                    return new RequeueResult(RequeueOutcome.Unreadable, $"Message '{messageId}' cannot be read back as an integration event of type '{row.MessageType}' by this process.");
+                }
 
-            if (Rebuild(row) is not { } message)
-            {
-                return new RequeueResult(RequeueOutcome.Unreadable, $"Message '{messageId}' cannot be read back as an integration event of type '{row.MessageType}' by this process.");
-            }
+                var validation = inbox.Validate(message);
+                if (!validation.IsValid)
+                {
+                    return new RequeueResult(RequeueOutcome.RejectedByInbox, validation.Reason);
+                }
 
-            var validation = inbox.Validate(message);
-            if (!validation.IsValid)
-            {
-                return new RequeueResult(RequeueOutcome.RejectedByInbox, validation.Reason);
-            }
+                // Deleted first, in a transaction kept open while the event is written: a concurrent
+                // requeue waits for it, then deletes nothing and stops - the event is written once.
+                // If writing fails, the transaction is rolled back and the row stays.
+                _ = context.Remove(row);
+                try
+                {
+                    _ = await context.SaveChangesAsync(cancellationToken);
+                }
+                catch (DbUpdateConcurrencyException)
+                {
+                    return RequeueResult.NotFound;
+                }
 
-            await inbox.PublishMessageAsync(message, cancellationToken);
-            _ = await DeleteAsync(messageId, cancellationToken);
-            logger.LogInformation("Message {MessageId} ({MessageType}) requeued from the error queue", messageId, row.MessageType);
-
-            return RequeueResult.Requeued;
+                await inbox.PublishMessageAsync(message, cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                logger.LogInformation("Message {MessageId} ({MessageType}) requeued from the poison queue", messageId, row.MessageType);
+                return RequeueResult.Requeued;
+            });
         }
 
         /// <inheritdoc/>
@@ -218,7 +231,7 @@ namespace Polochon.Messaging.SqlServer
             await using var scope = scopeFactory.CreateAsyncScope();
             await using var context = await CreateContextAsync(scope, cancellationToken);
 
-            var rows = context.Set<ErrorRecord>().AsQueryable();
+            var rows = context.Set<PoisonRecord>().AsQueryable();
             if (failedBefore is { } before)
             {
                 var utc = before.UtcDateTime;
@@ -234,11 +247,11 @@ namespace Polochon.Messaging.SqlServer
             }
             while (batch == PurgeBatchSize);
 
-            logger.LogInformation("{Count} messages purged from the error queue (failed before {FailedBefore})", deleted, failedBefore);
+            logger.LogInformation("{Count} messages purged from the poison queue (failed before {FailedBefore})", deleted, failedBefore);
             return deleted;
         }
 
-        private IIntegrationEvent? Rebuild(ErrorRecord row)
+        private IIntegrationEvent? Rebuild(PoisonRecord row)
         {
             var type = Type.GetType(row.MessageType, throwOnError: false);
             if (type is null || type.IsAbstract || !typeof(IIntegrationEvent).IsAssignableFrom(type) || string.IsNullOrEmpty(row.Content))
@@ -259,10 +272,10 @@ namespace Polochon.Messaging.SqlServer
         private static async Task<TContext> CreateContextAsync(AsyncServiceScope scope, CancellationToken cancellationToken)
         {
             var context = await scope.ServiceProvider.GetRequiredService<IDbContextFactory<TContext>>().CreateDbContextAsync(cancellationToken);
-            if (context.Model.FindEntityType(typeof(ErrorRecord)) is null)
+            if (context.Model.FindEntityType(typeof(PoisonRecord)) is null)
             {
                 await context.DisposeAsync();
-                throw new InvalidOperationException($"The error queue table is not mapped in {typeof(TContext).Name}: call modelBuilder.AddPolochonErrorQueue() in its OnModelCreating, then add a migration.");
+                throw new InvalidOperationException($"The poison queue table is not mapped in {typeof(TContext).Name}: call modelBuilder.AddPolochonPoisonQueue() in its OnModelCreating, then add a migration.");
             }
 
             return context;
@@ -270,14 +283,14 @@ namespace Polochon.Messaging.SqlServer
 
         private static string Truncate(string value, int length) => value.Length <= length ? value : value[..length];
 
-        private async Task AddAsync(ErrorRecord record, CancellationToken cancellationToken)
+        private async Task AddAsync(PoisonRecord record, CancellationToken cancellationToken)
         {
             record.Id = Guid.CreateVersion7();
 
             await using var scope = scopeFactory.CreateAsyncScope();
             await using var context = await CreateContextAsync(scope, cancellationToken);
 
-            _ = context.Set<ErrorRecord>().Add(record);
+            _ = context.Set<PoisonRecord>().Add(record);
             _ = await context.SaveChangesAsync(cancellationToken);
         }
     }

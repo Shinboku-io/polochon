@@ -17,7 +17,7 @@ By default, a module's integration events go to an in-memory outbox once its tra
    {
        modelBuilder.HasDefaultSchema("orders");
        modelBuilder.AddPolochonOutbox();     // table [orders].[OutboxMessages]
-       modelBuilder.AddPolochonErrorQueue(); // table [orders].[ErrorMessages], optional
+       modelBuilder.AddPolochonPoisonQueue(); // table [orders].[ErrorMessages], optional
    }
    ```
 
@@ -29,14 +29,14 @@ By default, a module's integration events go to an in-memory outbox once its tra
    services.AddModule<OrdersModule>()
        .WithSqlServer<OrdersModule, OrdersDbContext>(connectionString)
        .WithSqlServerOutbox<OrdersModule, OrdersDbContext>()
-       .WithSqlServerErrorQueue<OrdersModule, OrdersDbContext>();
+       .WithSqlServerPoisonQueue<OrdersModule, OrdersDbContext>();
    ```
 
-   `WithSqlServerErrorQueue` replaces the module's error queue: call it after any other registration that does too (e.g. `WithAzureQueueInbox`, whose queue also serves as error queue).
+   `WithSqlServerPoisonQueue` replaces the module's error queue: call it after any other registration that does too (e.g. `WithAzureQueueInbox`, whose queue also serves as error queue).
 
 The module's `UnitOfWork<OrdersDbContext>` then checks each integration event and adds it to the context before `SaveChanges`. Nothing else changes in the module's code.
 
-When the module initializes, both registrations check that `OrdersDbContext` can be created and maps their table. A missing `AddPolochonOutbox()` or `AddPolochonErrorQueue()`, or a missing `WithSqlServer`, fails the host's startup with a message saying how to fix it, instead of failing on the first message. The check builds the EF model only: it does not connect to the database, so it does not check that the migration was applied.
+When the module initializes, both registrations check that `OrdersDbContext` can be created and maps their table. A missing `AddPolochonOutbox()` or `AddPolochonPoisonQueue()`, or a missing `WithSqlServer`, fails the host's startup with a message saying how to fix it, instead of failing on the first message. The check builds the EF model only: it does not connect to the database, so it does not check that the migration was applied.
 
 ## How it works
 
@@ -83,15 +83,15 @@ Positional records and records with `init` properties round-trip without any cha
 
 ## Monitoring
 
-Both the outbox and the error queue support every monitor capability. Resolve them from the module (`module.GetRequiredService<IOutboxMonitor>()`, `IErrorQueueMonitor`):
+Both the outbox and the error queue support every monitor capability. Resolve them from the module (`module.GetRequiredService<IOutboxMonitor>()`, `IPoisonQueueMonitor`):
 
 - `CountAsync`: pending outbox messages, or error queue rows;
 - `GetStatisticsAsync`: for the outbox, the pending count, the oldest pending message, how many are leased or waiting for a retry and the highest attempt, in one query covered by the claim index;
 - `PeekAsync(cursor, pageSize)`: messages in order, including those waiting for a retry, with their `VisibleAt`, `Attempt`, `LastError` and remaining `Destinations`;
 - `IOutboxMonitor.AbandonAsync(id, reason)`: writes the message to the error queue, then marks it processed;
-- `IErrorQueueMonitor.DeleteAsync(id)`: deletes an error queue row for good;
-- `IErrorQueueMonitor.RequeueAsync(id, inbox)`: rebuilds the row's integration event (with the error queue's serializer options), writes it to the inbox, then deletes the row. A row whose type this process does not know, or whose content does not read back, stays;
-- `IErrorQueueMonitor.PurgeAsync(failedBefore)`: deletes the rows failed before a time, or all of them, in batches of 1,000.
+- `IPoisonQueueMonitor.DeleteAsync(id)`: deletes an error queue row for good;
+- `IPoisonQueueMonitor.RequeueAsync(id, inbox)`: rebuilds the row's integration event (with the error queue's serializer options), writes it to the inbox, then deletes the row. A row whose type this process does not know, or whose content does not read back, stays;
+- `IPoisonQueueMonitor.PurgeAsync(failedBefore)`: deletes the rows failed before a time, or all of them, in batches of 1,000.
 
 ## Indexes
 

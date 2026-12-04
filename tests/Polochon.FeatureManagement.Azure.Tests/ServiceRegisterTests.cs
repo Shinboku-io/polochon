@@ -4,7 +4,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.FeatureManagement;
 using Polochon.Abstractions.Modules;
-using Polochon.Modules;
 using Xunit;
 
 namespace Polochon.FeatureManagement.Azure.Tests
@@ -121,7 +120,7 @@ namespace Polochon.FeatureManagement.Azure.Tests
             // Arrange
             var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
             _ = builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["FeatureManagement:fake.Beta"] = "true" });
-            _ = builder.Services.AddModule<FakeModule>().WithFeatureManagement();
+            _ = builder.Services.AddPolochon(p => p.Host<FakeModule>(h => h.WithFeatureManagement()));
 
             // Act
             _ = builder.AddAzureAppConfigurationFeatureFlags(options =>

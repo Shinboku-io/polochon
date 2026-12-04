@@ -3,7 +3,7 @@ using Polochon.Modules;
 namespace Polochon.Serilog.Tests
 {
     /// <summary>
-    /// Minimal <see cref="ModuleBase"/> used to exercise <c>AddModule&lt;TModule&gt;().WithSerilog()</c>.
+    /// Minimal <see cref="ModuleBase"/> used to exercise <c>p.Host&lt;TModule&gt;(h => h.WithSerilog())</c>.
     /// </summary>
     public sealed class FakeModule : ModuleBase
     {

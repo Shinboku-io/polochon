@@ -2,7 +2,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Polochon.Abstractions.CQRS;
 using Polochon.Abstractions.Domain;
-using Polochon.Abstractions.Messaging;
 using Polochon.Modules;
 using Polochon.Persistence;
 

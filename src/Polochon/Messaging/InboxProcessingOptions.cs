@@ -29,13 +29,13 @@ namespace Polochon.Messaging
     /// A module of a modular monolith with an Azure Storage Queue inbox, read only on delivery,
     /// with a safety read after 5 idle minutes:
     /// <code>
-    /// services.AddModule&lt;SalesModule&gt;()
-    ///     .WithAzureQueueInbox(inboxOptions)
-    ///     .WithInboxProcessing(new InboxProcessingOptions
+    /// services.AddPolochon(p => p
+    ///     .Declare&lt;SalesModule&gt;(m => m.WithAzureQueueInbox(inboxOptions))
+    ///     .Host&lt;SalesModule&gt;(h => h.WithInboxProcessing(new InboxProcessingOptions
     ///     {
     ///         Mode = InboxProcessingMode.InProcess,
     ///         IdleSweep = TimeSpan.FromMinutes(5),
-    ///     });
+    ///     })));
     /// </code>
     /// </example>
     public sealed class InboxProcessingOptions

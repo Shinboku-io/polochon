@@ -258,14 +258,9 @@ namespace Polochon.Tests.Messaging
         private static async Task<ServiceProvider> StartAsync(bool withPolicy = true)
         {
             var services = new ServiceCollection();
-            _ = services.AddPolochon();
-            var sales = services.AddModule<SalesModule>();
-            var billing = services.AddModule<BillingModule>();
-            if (withPolicy)
-            {
-                _ = sales.WithQueueAdministration<SalesModule, ReadOnlyPolicy>();
-                _ = billing.WithQueueAdministration<BillingModule, ReadOnlyPolicy>();
-            }
+            _ = services.AddPolochon(p => p
+                .Host<SalesModule>(h => ConfigurePolicy(h, withPolicy))
+                .Host<BillingModule>(h => ConfigurePolicy(h, withPolicy)));
 
             var provider = services.BuildServiceProvider();
             foreach (var module in provider.GetServices<IModularModule>())
@@ -274,6 +269,14 @@ namespace Polochon.Tests.Messaging
             }
 
             return provider;
+        }
+
+        private static void ConfigurePolicy(IHostedModuleBuilder module, bool withPolicy)
+        {
+            if (withPolicy)
+            {
+                _ = module.WithQueueAdministration<ReadOnlyPolicy>();
+            }
         }
 
         /// <summary>Allows everything, or only queries while <see cref="Enabled"/> is set.</summary>

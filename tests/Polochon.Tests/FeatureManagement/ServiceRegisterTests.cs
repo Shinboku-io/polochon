@@ -3,7 +3,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.FeatureManagement;
 using Polochon.Abstractions.Modules;
 using Polochon.FeatureManagement;
-using Polochon.Modules;
 using Xunit;
 using TestModuleType = Polochon.Tests.TestModule.TestModule;
 
@@ -104,7 +103,7 @@ namespace Polochon.Tests.FeatureManagement
         {
             // Arrange
             var services = new ServiceCollection();
-            _ = services.AddModule<TestModuleType>().WithFeatureManagement();
+            _ = services.AddPolochon(p => p.Host<TestModuleType>(h => h.WithFeatureManagement()));
             await using var host = services.BuildServiceProvider();
             var module = (TestModuleType)host.GetRequiredService<IModularModule>();
 
@@ -221,12 +220,12 @@ namespace Polochon.Tests.FeatureManagement
         private static IConfigurationRoot BuildConfiguration(Dictionary<string, string?> values)
             => new ConfigurationBuilder().AddInMemoryCollection(values).Build();
 
-        private static ServiceProvider BuildHost(IConfiguration configuration, Action<IModularModuleBuilder<TestModuleType>> configureModule)
+        private static ServiceProvider BuildHost(IConfiguration configuration, Action<IHostedModuleBuilder> configureModule)
         {
             var services = new ServiceCollection();
             _ = services.AddSingleton(configuration);
             _ = services.WithFeatureManagement();
-            configureModule(services.AddModule<TestModuleType>());
+            _ = services.AddPolochon(p => p.Host<TestModuleType>(configureModule));
 
             return services.BuildServiceProvider();
         }

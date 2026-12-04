@@ -22,6 +22,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (breaking)
 
+- **Modules are registered in `AddPolochon(p => ...)`, by declaring and hosting them.**
+  `services.AddModule<T>()`, `services.AddInboxFacade<T>()` and `IModularModuleBuilder<T>` are removed.
+  - `p.Declare<T>(m => ...)` describes a module and its durable infrastructure, ending with its durable
+    inbox (`m.WithAzureQueueInbox(options)` or `m.WithDurableInbox(...)`). Every process that knows the
+    module applies it. `p.Host<T>(h => ...)` runs the module in this process, with what applies only
+    there (`WithInboxProcessing`, `WithOptions`, `WithFeatureManagement`, `ConfigureModule`).
+  - Declared and hosted, a module runs with its declaration; declared only, it is a **facade** (the old
+    inbox facade): events go to its inbox, its commands and queries are refused. Hosted only, it is a
+    **local** module, configured on its host builder alone. Every host must know every module: write
+    the declarations once, in an extension method on `PolochonBuilder` that each host calls.
+  - `p.WithoutEventBus()` (`PolochonOptions.EnableEventBus`) leaves the event bus out of the process.
+  - `AddPolochon` is called once per host. `Declare<T>` or `Host<T>` twice for the same module throws.
+  - The builders lose their module type parameter: `WithSqlServerOutbox<TContext>()`,
+    `WithSqlServerPoisonQueue<TContext>()`, `WithSqlServer<TContext>(...)` and
+    `WithQueueAdministration<TPolicy>()` take only their own. Their callbacks receive the module as
+    `IModularModule`. `ModuleBase.IsInboxFacade` becomes `IsFacade`.
+  - Extension packages build on `IModuleBuilder<TSelf>.Configure`, or on
+    `IDurableModuleDeclaration.ConfigureInfrastructure` and `IHostedModuleBuilder.ConfigureModule`.
 - **Each queue has its own dead-letter queue** (#40). The module's single error queue is split in two
   pairs of the same durability: the **outbox and its error queue** (messages it could not relay), and
   the **inbox and its poison queue** (messages the module could not handle).

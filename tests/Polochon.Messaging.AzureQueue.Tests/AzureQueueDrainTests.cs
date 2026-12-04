@@ -125,7 +125,7 @@ namespace Polochon.Messaging.AzureQueue.Tests
         {
             var services = new ServiceCollection();
             _ = services.AddLogging();
-            _ = services.AddModule<DrainModule>()
+            _ = services.AddPolochon(p => p.Host<DrainModule>(h => h
                 .WithAzureQueueInbox(options)
                 .ConfigureModule((moduleServices, _, _) =>
                 {
@@ -133,7 +133,7 @@ namespace Polochon.Messaging.AzureQueue.Tests
                     _ = moduleServices.AddSingleton<IQueueClientProxyFactory>(factory);
                     _ = moduleServices.AddSingleton<TimeProvider>(time);
                     _ = moduleServices.AddSingleton<DrainRecorder>();
-                });
+                })));
 
             return services.BuildServiceProvider();
         }

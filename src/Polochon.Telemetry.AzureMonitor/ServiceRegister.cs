@@ -14,7 +14,7 @@ namespace Polochon.Telemetry.AzureMonitor
         /// Exports the host's traces - and its metrics and logs, when <c>WithOpenTelemetry()</c> collects
         /// them - to Azure Monitor, using the <c>APPLICATIONINSIGHTS_CONNECTION_STRING</c> environment
         /// variable. Chain this after <c>WithOpenTelemetry()</c>, e.g.
-        /// <c>services.AddPolochon().WithOpenTelemetry().WithAzureMonitor()</c>.
+        /// <c>services.AddPolochon(p => ...).WithOpenTelemetry().WithAzureMonitor()</c>.
         /// </summary>
         /// <param name="services">The host's service collection.</param>
         /// <returns>The same service collection, for chaining.</returns>
@@ -56,7 +56,7 @@ namespace Polochon.Telemetry.AzureMonitor
             var telemetry = services.LastOrDefault(descriptor => descriptor.ServiceType == typeof(TelemetryOptions))?.ImplementationInstance as TelemetryOptions
                 ?? throw new InvalidOperationException(
                     "WithAzureMonitor() adds an exporter to the host's OpenTelemetry pipeline: call WithOpenTelemetry() first, " +
-                    "e.g. services.AddPolochon().WithOpenTelemetry().WithAzureMonitor().");
+                    "e.g. services.AddPolochon(p => ...).WithOpenTelemetry().WithAzureMonitor().");
 
             void ConfigureExporter(AzureMonitorExporterOptions exporter)
             {

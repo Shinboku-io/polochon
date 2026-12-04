@@ -15,10 +15,10 @@ using TestCommand = Polochon.Tests.Messaging.IntegrationEventToCommandHandlerTes
 namespace Polochon.Tests.Modules
 {
     /// <summary>
-    /// Tests for <c>AddInboxFacade&lt;TModule&gt;()</c>: a module this process does not host, only
-    /// relays integration events to, through its persistent inbox.
+    /// Tests for facades: a module this process declares (<c>p.Declare&lt;TModule&gt;(...)</c>) but
+    /// does not host, only relays integration events to, through its durable inbox.
     /// </summary>
-    public sealed class InboxFacadeTests
+    public sealed class FacadeTests
     {
         /// <summary>
         /// The bus writes an event the facade's module handles to its persistent inbox, then
@@ -36,7 +36,7 @@ namespace Polochon.Tests.Modules
 
             Assert.Equal(["relayed"], inbox.Received.Select(x => ((TestIntegrationEvent)x).Payload));
             Assert.Equal(0, await source.GetRequiredService<IOutboxMonitor>().CountAsync(CancellationToken.None));
-            Assert.True(((ModuleBase)Module(provider, FacadeModule.ModuleName)).IsInboxFacade);
+            Assert.True(((ModuleBase)Module(provider, FacadeModule.ModuleName)).IsFacade);
         }
 
         /// <summary>An event none of the module's handlers handles is not relayed to its facade.</summary>
@@ -66,20 +66,23 @@ namespace Polochon.Tests.Modules
             Assert.Empty(inbox.Received);
         }
 
-        /// <summary>A facade left with the in-memory inbox fails the host's startup, naming the module.</summary>
-        [Fact(DisplayName = "An inbox facade without a persistent inbox fails at startup")]
-        public async Task FacadeWithoutPersistentInboxFailsAtStartup()
+        /// <summary>
+        /// A facade whose "durable" inbox is in fact the in-memory one fails the host's startup,
+        /// naming the module.
+        /// </summary>
+        [Fact(DisplayName = "An inbox facade without a durable inbox fails at startup")]
+        public async Task FacadeWithoutDurableInboxFailsAtStartup()
         {
             var services = new ServiceCollection();
-            _ = services.AddPolochon();
-            _ = services.AddInboxFacade<FacadeModule>();
+            _ = services.AddPolochon(p => p.Declare<FacadeModule>(
+                m => m.WithDurableInbox(static _ => new MemoryInbox(new MemoryPoisonQueue(), new MemoryMessagingOptions()))));
             await using var provider = services.BuildServiceProvider();
 
             var exception = await Assert.ThrowsAsync<InvalidOperationException>(
                 () => provider.GetRequiredService<IModularModule>().InitializeAsync());
 
             Assert.Contains($"'{FacadeModule.ModuleName}'", exception.Message, StringComparison.Ordinal);
-            Assert.Contains("persistent inbox", exception.Message, StringComparison.Ordinal);
+            Assert.Contains("facade without a durable inbox", exception.Message, StringComparison.Ordinal);
         }
 
         /// <summary>A command the facade's module handles fails clearly, through the host and the module alike.</summary>
@@ -94,7 +97,8 @@ namespace Polochon.Tests.Modules
             var direct = await Assert.ThrowsAsync<InvalidOperationException>(
                 () => Module(provider, FacadeModule.ModuleName).SendCommandAsync(command).AsTask());
 
-            Assert.Contains("inbox facade", routed.Message, StringComparison.Ordinal);
+            Assert.Contains("only declares (a facade)", routed.Message, StringComparison.Ordinal);
+            Assert.Contains($"Host<{nameof(FacadeModule)}>", routed.Message, StringComparison.Ordinal);
             Assert.Contains($"'{FacadeModule.ModuleName}'", routed.Message, StringComparison.Ordinal);
             Assert.Equal(routed.Message, direct.Message);
         }
@@ -104,10 +108,9 @@ namespace Polochon.Tests.Modules
         public async Task FacadeQueuesCanBeAdministered()
         {
             var services = new ServiceCollection();
-            _ = services.AddPolochon();
-            _ = services.AddInboxFacade<FacadeModule>()
-                .ConfigureModule((moduleServices, _, _) => moduleServices.AddSingleton<IInbox>(new MonitoredInbox()))
-                .WithQueueAdministration<FacadeModule, AllowAllPolicy>();
+            _ = services.AddPolochon(p => p.Declare<FacadeModule>(m => m
+                .WithDurableInbox(static _ => new MonitoredInbox())
+                .WithQueueAdministration<AllowAllPolicy>()));
             await using var provider = services.BuildServiceProvider();
             await provider.GetRequiredService<IModularModule>().InitializeAsync();
 
@@ -120,31 +123,28 @@ namespace Polochon.Tests.Modules
         [Fact(DisplayName = "An inbox facade rejects inbox processing")]
         public async Task FacadeRejectsInboxProcessing()
         {
-            var services = new ServiceCollection();
-            var builder = services.AddInboxFacade<FacadeModule>();
-
-            _ = Assert.Throws<InvalidOperationException>(() => builder.WithInboxProcessing());
-            _ = Assert.Throws<InvalidOperationException>(() => builder.WithInboxProcessing(new InboxProcessingOptions()));
-
             await using var provider = await StartAsync(new RecordingInbox());
-            _ = await Assert.ThrowsAsync<InvalidOperationException>(
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(
                 () => ((ModuleBase)Module(provider, FacadeModule.ModuleName)).ProcessInboxAsync());
+
+            Assert.Contains($"'{FacadeModule.ModuleName}' is a facade in this process", exception.Message, StringComparison.Ordinal);
         }
 
-        /// <summary>A module registered both hosted and as a facade fails the host's startup.</summary>
+        /// <summary>Two module types sharing a name fail the host's startup, naming it.</summary>
         [Fact(DisplayName = "Two modules with the same name fail the host's startup")]
         public async Task DuplicateModuleNamesFailAtStartup()
         {
             var services = new ServiceCollection();
-            _ = services.AddPolochon();
-            _ = services.AddModule<SourceModule>();
-            _ = services.AddInboxFacade<SourceModule>();
+            _ = services.AddPolochon(p => p
+                .Host<SourceModule>()
+                .Declare<OtherSourceModule>(m => m.WithDurableInbox(static _ => new RecordingInbox())));
             await using var provider = services.BuildServiceProvider();
             var lifecycle = provider.GetServices<IHostedService>().OfType<LifecycleService>().Single();
 
             var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => lifecycle.StartAsync(CancellationToken.None));
 
-            Assert.Contains("'source'", exception.Message, StringComparison.Ordinal);
+            Assert.Contains("Several modules are named 'source'", exception.Message, StringComparison.Ordinal);
         }
 
         private static IModularModule Module(IServiceProvider provider, string name)
@@ -153,10 +153,9 @@ namespace Polochon.Tests.Modules
         private static async Task<ServiceProvider> StartAsync(RecordingInbox inbox)
         {
             var services = new ServiceCollection();
-            _ = services.AddPolochon();
-            _ = services.AddModule<SourceModule>();
-            _ = services.AddInboxFacade<FacadeModule>()
-                .ConfigureModule((moduleServices, _, _) => moduleServices.AddSingleton<IInbox>(inbox));
+            _ = services.AddPolochon(p => p
+                .Host<SourceModule>()
+                .Declare<FacadeModule>(m => m.WithDurableInbox(_ => inbox)));
 
             var provider = services.BuildServiceProvider();
             foreach (var module in provider.GetServices<IModularModule>())
@@ -247,6 +246,15 @@ namespace Polochon.Tests.Modules
             }
         }
 
+        /// <summary>Another module type, named like <see cref="SourceModule"/>.</summary>
+        private sealed class OtherSourceModule : ModuleBase
+        {
+            public OtherSourceModule()
+                : base("source", [])
+            {
+            }
+        }
+
         /// <summary>
         /// Scans this assembly, whose handlers handle <see cref="TestIntegrationEvent"/> and
         /// <see cref="TestCommand"/>, but fails if its services or initialization ever run.
@@ -256,7 +264,7 @@ namespace Polochon.Tests.Modules
             public const string ModuleName = "facade";
 
             public FacadeModule()
-                : base(ModuleName, [typeof(InboxFacadeTests).Assembly])
+                : base(ModuleName, [typeof(FacadeTests).Assembly])
             {
             }
 

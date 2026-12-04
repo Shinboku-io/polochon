@@ -7,9 +7,10 @@ using Polochon.Abstractions.Modules;
 namespace Polochon.Persistence.SqlServer
 {
     /// <summary>
-    /// Lets a module swap its default EF Core provider for SQL Server. Module-level only - unlike
-    /// <c>Polochon.Serilog</c>'s host-level <c>WithSerilog()</c>, there is no base, host-level
-    /// persistence registration to swap: only modules own <see cref="DbContext"/>s.
+    /// Lets a module swap its default EF Core provider for SQL Server. Module-level only - there is
+    /// no host-level persistence registration to swap: only modules own <see cref="DbContext"/>s. A
+    /// database is infrastructure: give it on the module's declaration (<c>p.Declare</c>), or on its
+    /// host builder (<c>p.Host</c>) for a local module.
     /// </summary>
     public static class ServiceRegister
     {
@@ -25,51 +26,106 @@ namespace Polochon.Persistence.SqlServer
             new ServiceCollection().AddEntityFrameworkSqlServer().BuildServiceProvider();
 
         /// <summary>
-        /// Swaps <typeparamref name="TContext"/>'s default EF Core provider for SQL Server, using a
-        /// fixed connection string. Queues a callback (via <see cref="IModularModuleBuilder{TModule}.ConfigureModule"/>)
-        /// that runs after the module's own <c>ConfigureAdditionalServices</c> default, so it always wins.
+        /// Swaps <typeparamref name="TContext"/>'s default EF Core provider for SQL Server on a
+        /// declared module, using a fixed connection string. Its callback runs after the module's own
+        /// <c>ConfigureAdditionalServices</c> default, so it always wins.
         /// </summary>
-        /// <typeparam name="TModule">The module type this builder was created for.</typeparam>
         /// <typeparam name="TContext">The EF Core context type to reconfigure.</typeparam>
-        /// <param name="builder">The module builder to configure.</param>
+        /// <param name="builder">The module's declaration.</param>
         /// <param name="connectionString">The SQL Server connection string.</param>
         /// <param name="configureSqlServer">Optional SQL Server-specific options (retry policy, migrations assembly, ...).</param>
-        public static IModularModuleBuilder<TModule> WithSqlServer<TModule, TContext>(
-            this IModularModuleBuilder<TModule> builder,
+        /// <returns>The same builder, for chaining.</returns>
+        public static IDurableModuleDeclaration WithSqlServer<TContext>(
+            this IDurableModuleDeclaration builder,
             string connectionString,
             Action<SqlServerDbContextOptionsBuilder>? configureSqlServer = null)
-            where TModule : IModularModule
             where TContext : DbContext
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
 
-            return builder.WithSqlServer<TModule, TContext>(_ => connectionString, configureSqlServer);
+            return builder.WithSqlServer<TContext>(_ => connectionString, configureSqlServer);
         }
 
         /// <summary>
-        /// Swaps <typeparamref name="TContext"/>'s default EF Core provider for SQL Server, resolving
-        /// the connection string from the module's own service provider at options-build time (e.g.
-        /// from configuration, or a per-tenant resolver). Safe to depend on scoped services inside
-        /// <paramref name="connectionStringFactory"/> specifically because the registration this
-        /// produces is always <see cref="ServiceLifetime.Scoped"/>, not the EF default (Singleton) -
-        /// a Singleton factory's options callback would only ever see the root provider.
+        /// Swaps <typeparamref name="TContext"/>'s default EF Core provider for SQL Server on a
+        /// declared module, resolving the connection string from the module's own service provider at
+        /// options-build time (e.g. from configuration, or a per-tenant resolver). Safe to depend on
+        /// scoped services inside <paramref name="connectionStringFactory"/> specifically because the
+        /// registration this produces is always <see cref="ServiceLifetime.Scoped"/>, not the EF
+        /// default (Singleton) - a Singleton factory's options callback would only ever see the root provider.
         /// </summary>
-        /// <typeparam name="TModule">The module type this builder was created for.</typeparam>
+        /// <remarks>
+        /// A declaration runs in facades too, where the module's own services are not registered:
+        /// <paramref name="connectionStringFactory"/> must not depend on them.
+        /// </remarks>
         /// <typeparam name="TContext">The EF Core context type to reconfigure.</typeparam>
-        /// <param name="builder">The module builder to configure.</param>
+        /// <param name="builder">The module's declaration.</param>
         /// <param name="connectionStringFactory">Resolves the connection string given the module's service provider.</param>
         /// <param name="configureSqlServer">Optional SQL Server-specific options (retry policy, migrations assembly, ...).</param>
-        public static IModularModuleBuilder<TModule> WithSqlServer<TModule, TContext>(
-            this IModularModuleBuilder<TModule> builder,
+        /// <returns>The same builder, for chaining.</returns>
+        public static IDurableModuleDeclaration WithSqlServer<TContext>(
+            this IDurableModuleDeclaration builder,
             Func<IServiceProvider, string> connectionStringFactory,
             Action<SqlServerDbContextOptionsBuilder>? configureSqlServer = null)
-            where TModule : IModularModule
             where TContext : DbContext
         {
             ArgumentNullException.ThrowIfNull(builder);
+
+            return builder.ConfigureInfrastructure(SqlServerRegistration<TContext>(connectionStringFactory, configureSqlServer));
+        }
+
+        /// <summary>
+        /// Swaps <typeparamref name="TContext"/>'s default EF Core provider for SQL Server on a local
+        /// module, using a fixed connection string - see
+        /// <see cref="WithSqlServer{TContext}(IDurableModuleDeclaration, string, Action{SqlServerDbContextOptionsBuilder}?)"/>.
+        /// A declared module gets its database on its declaration instead.
+        /// </summary>
+        /// <typeparam name="TContext">The EF Core context type to reconfigure.</typeparam>
+        /// <param name="builder">The local module's host builder.</param>
+        /// <param name="connectionString">The SQL Server connection string.</param>
+        /// <param name="configureSqlServer">Optional SQL Server-specific options (retry policy, migrations assembly, ...).</param>
+        /// <returns>The same builder, for chaining.</returns>
+        public static IHostedModuleBuilder WithSqlServer<TContext>(
+            this IHostedModuleBuilder builder,
+            string connectionString,
+            Action<SqlServerDbContextOptionsBuilder>? configureSqlServer = null)
+            where TContext : DbContext
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
+
+            return builder.WithSqlServer<TContext>(_ => connectionString, configureSqlServer);
+        }
+
+        /// <summary>
+        /// Swaps <typeparamref name="TContext"/>'s default EF Core provider for SQL Server on a local
+        /// module, resolving the connection string from the module's own service provider - see
+        /// <see cref="WithSqlServer{TContext}(IDurableModuleDeclaration, Func{IServiceProvider, string}, Action{SqlServerDbContextOptionsBuilder}?)"/>.
+        /// A declared module gets its database on its declaration instead.
+        /// </summary>
+        /// <typeparam name="TContext">The EF Core context type to reconfigure.</typeparam>
+        /// <param name="builder">The local module's host builder.</param>
+        /// <param name="connectionStringFactory">Resolves the connection string given the module's service provider.</param>
+        /// <param name="configureSqlServer">Optional SQL Server-specific options (retry policy, migrations assembly, ...).</param>
+        /// <returns>The same builder, for chaining.</returns>
+        public static IHostedModuleBuilder WithSqlServer<TContext>(
+            this IHostedModuleBuilder builder,
+            Func<IServiceProvider, string> connectionStringFactory,
+            Action<SqlServerDbContextOptionsBuilder>? configureSqlServer = null)
+            where TContext : DbContext
+        {
+            ArgumentNullException.ThrowIfNull(builder);
+
+            return builder.ConfigureModule(SqlServerRegistration<TContext>(connectionStringFactory, configureSqlServer));
+        }
+
+        private static Action<IServiceCollection, IModularModule, IServiceProvider> SqlServerRegistration<TContext>(
+            Func<IServiceProvider, string> connectionStringFactory,
+            Action<SqlServerDbContextOptionsBuilder>? configureSqlServer)
+            where TContext : DbContext
+        {
             ArgumentNullException.ThrowIfNull(connectionStringFactory);
 
-            return builder.ConfigureModule((services, _, _) =>
+            return (services, _, _) =>
             {
                 // AddDbContextFactory<TContext>() registers DbContextOptions<TContext>, the
                 // non-generic DbContextOptions forwarder, IDbContextFactory<TContext>, and
@@ -83,12 +139,12 @@ namespace Polochon.Persistence.SqlServer
                 services.RemoveAll<DbContextOptions>();
                 services.RemoveAll<IDbContextFactory<TContext>>();
 
-                services.AddDbContextFactory<TContext>(
+                _ = services.AddDbContextFactory<TContext>(
                     (sp, optionsBuilder) => optionsBuilder
                         .UseInternalServiceProvider(SqlServerInternalServices)
                         .UseSqlServer(connectionStringFactory(sp), configureSqlServer),
                     ServiceLifetime.Scoped);
-            });
+            };
         }
     }
 }

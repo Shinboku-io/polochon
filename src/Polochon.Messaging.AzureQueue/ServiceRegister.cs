@@ -9,32 +9,24 @@ namespace Polochon.Messaging.AzureQueue
 {
     /// <summary>
     /// Lets a module swap its default in-memory <see cref="IInbox"/> and <see cref="IPoisonQueue"/>
-    /// (see <c>MemoryInbox</c>/<c>MemoryPoisonQueue</c>) for ones backed by an Azure Storage Queue.
-    /// Module-level only - like <c>Polochon.Persistence.SqlServer</c>'s <c>WithSqlServer()</c>, and
-    /// unlike <c>Polochon.Serilog</c>'s host-level <c>WithSerilog()</c> - because <see cref="IInbox"/>
-    /// and <see cref="IPoisonQueue"/> are always registered per module (see <c>AddDispatcher</c>),
-    /// never at the host level.
+    /// (see <c>MemoryInbox</c>/<c>MemoryPoisonQueue</c>) for ones backed by an Azure Storage Queue:
+    /// the durable inbox a declared module ends its declaration with, or a local module's inbox.
     /// </summary>
     public static class ServiceRegister
     {
         /// <summary>
-        /// Swaps this module's default in-memory <see cref="IInbox"/> and <see cref="IPoisonQueue"/>
-        /// for an <see cref="AzureQueueInbox"/> and an <see cref="AzureQueuePoisonQueue"/> (the
-        /// <see cref="PersistentInboxOptions.PoisonQueueName"/> queue). The inbox dead-letters through
-        /// the module's poison queue: register another one afterwards (e.g. a SQL Server one) to
-        /// replace the Azure one. Queues a callback (via
-        /// <see cref="IModularModuleBuilder{TModule}.ConfigureModule"/>) that runs after the
-        /// module's own default registration, so it always wins.
+        /// Gives a declared module an <see cref="AzureQueueInbox"/> and an <see cref="AzureQueuePoisonQueue"/>
+        /// (the <see cref="PersistentInboxOptions.PoisonQueueName"/> queue), ending its declaration,
+        /// e.g. <c>p.Declare&lt;SalesModule&gt;(m => m.WithAzureQueueInbox(options))</c>. The inbox
+        /// dead-letters through the module's poison queue: register another one afterwards (e.g.
+        /// <c>WithSqlServerPoisonQueue</c>) to replace the Azure one.
         /// </summary>
-        /// <typeparam name="TModule">The module type this builder was created for.</typeparam>
-        /// <param name="builder">The module builder to configure.</param>
-        /// <param name="options">Connects this module's inbox and poison queue to a specific Azure Storage Queue account.</param>
+        /// <param name="builder">The module's declaration, before its inbox is chosen.</param>
+        /// <param name="options">Connects the module's inbox and poison queue to an Azure Storage Queue account.</param>
+        /// <returns>The declaration, now durable.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="builder"/> or <paramref name="options"/> is <c>null</c>.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="options"/> is invalid - see <see cref="PersistentInboxOptions"/>.</exception>
-        public static IModularModuleBuilder<TModule> WithAzureQueueInbox<TModule>(
-            this IModularModuleBuilder<TModule> builder,
-            PersistentInboxOptions options)
-            where TModule : IModularModule
+        public static IDurableModuleDeclaration WithAzureQueueInbox(this IModuleInboxChoice builder, PersistentInboxOptions options)
         {
             ArgumentNullException.ThrowIfNull(builder);
             ArgumentNullException.ThrowIfNull(options);
@@ -42,29 +34,56 @@ namespace Polochon.Messaging.AzureQueue
             // Fail at registration, not when the module first resolves its inbox.
             options.Validate();
 
+            return builder
+                .ConfigureInfrastructure((services, _, _) => AddAzureQueuePoisonQueue(services, options))
+                .WithDurableInbox(sp => CreateInbox(sp, options));
+        }
+
+        /// <summary>
+        /// Gives a local module (hosted, not declared) an <see cref="AzureQueueInbox"/> and an
+        /// <see cref="AzureQueuePoisonQueue"/> - see <see cref="WithAzureQueueInbox(IModuleInboxChoice, PersistentInboxOptions)"/>.
+        /// A declared module gets its inbox from its declaration instead.
+        /// </summary>
+        /// <param name="builder">The local module's host builder.</param>
+        /// <param name="options">Connects the module's inbox and poison queue to an Azure Storage Queue account.</param>
+        /// <returns>The same builder, for chaining.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="builder"/> or <paramref name="options"/> is <c>null</c>.</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="options"/> is invalid - see <see cref="PersistentInboxOptions"/>.</exception>
+        public static IHostedModuleBuilder WithAzureQueueInbox(this IHostedModuleBuilder builder, PersistentInboxOptions options)
+        {
+            ArgumentNullException.ThrowIfNull(builder);
+            ArgumentNullException.ThrowIfNull(options);
+
+            options.Validate();
+
             return builder.ConfigureModule((services, _, _) =>
             {
-                services.AddAzureQueueProxy();
-
+                AddAzureQueuePoisonQueue(services, options);
                 services.RemoveAll<IInbox>();
-                services.RemoveAll<IPoisonQueue>();
-
-                services.AddSingleton(sp => new AzureQueuePoisonQueue(
-                    sp.GetRequiredService<IQueueClientProxyFactory>(),
-                    options,
-                    sp.GetRequiredService<ILogger<AzureQueuePoisonQueue>>()));
-                services.AddSingleton<IPoisonQueue>(sp => sp.GetRequiredService<AzureQueuePoisonQueue>());
-
-                // The inbox dead-letters through whichever poison queue the module ends up with
-                // (e.g. a SQL Server one registered after this).
-                services.AddSingleton(sp => new AzureQueueInbox(
-                    sp.GetRequiredService<IQueueClientProxyFactory>(),
-                    options,
-                    sp.GetRequiredService<IPoisonQueue>(),
-                    sp.GetRequiredService<ILogger<AzureQueueInbox>>(),
-                    sp.GetService<TimeProvider>()));
-                services.AddSingleton<IInbox>(sp => sp.GetRequiredService<AzureQueueInbox>());
+                _ = services.AddSingleton(sp => CreateInbox(sp, options));
             });
         }
+
+        private static void AddAzureQueuePoisonQueue(IServiceCollection services, PersistentInboxOptions options)
+        {
+            services.AddAzureQueueProxy();
+            services.RemoveAll<IPoisonQueue>();
+
+            _ = services.AddSingleton(sp => new AzureQueuePoisonQueue(
+                sp.GetRequiredService<IQueueClientProxyFactory>(),
+                options,
+                sp.GetRequiredService<ILogger<AzureQueuePoisonQueue>>()));
+            _ = services.AddSingleton<IPoisonQueue>(sp => sp.GetRequiredService<AzureQueuePoisonQueue>());
+        }
+
+        // The inbox dead-letters through whichever poison queue the module ends up with (e.g. a SQL
+        // Server one registered after this).
+        private static IInbox CreateInbox(IServiceProvider services, PersistentInboxOptions options)
+            => new AzureQueueInbox(
+                services.GetRequiredService<IQueueClientProxyFactory>(),
+                options,
+                services.GetRequiredService<IPoisonQueue>(),
+                services.GetRequiredService<ILogger<AzureQueueInbox>>(),
+                services.GetService<TimeProvider>());
     }
 }

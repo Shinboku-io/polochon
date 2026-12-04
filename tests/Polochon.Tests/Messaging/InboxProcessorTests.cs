@@ -3,6 +3,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Polochon.Abstractions.CQRS;
 using Polochon.Abstractions.Messaging;
+using Polochon.Abstractions.Modules;
 using Polochon.Abstractions.Results;
 using Polochon.Messaging;
 using Polochon.Modules;
@@ -168,8 +169,7 @@ namespace Polochon.Tests.Messaging
         {
             var services = new ServiceCollection();
             services.AddLogging();
-            var builder = services.AddModule<FakeModule>();
-            _ = builder.WithInboxProcessing(TimeSpan.FromMilliseconds(5));
+            _ = services.AddPolochon(p => p.Host<FakeModule>(h => h.WithInboxProcessing(TimeSpan.FromMilliseconds(5))));
 
             using var provider = services.BuildServiceProvider();
 
@@ -180,11 +180,16 @@ namespace Polochon.Tests.Messaging
         [Fact]
         public void WithInboxProcessing_ReturnsSameBuilderInstance()
         {
-            var services = new ServiceCollection();
-            var builder = services.AddModule<FakeModule>();
+            IHostedModuleBuilder? builder = null;
+            IHostedModuleBuilder? result = null;
 
-            var result = builder.WithInboxProcessing();
+            _ = new ServiceCollection().AddPolochon(p => p.Host<FakeModule>(h =>
+            {
+                builder = h;
+                result = h.WithInboxProcessing();
+            }));
 
+            Assert.NotNull(builder);
             Assert.Same(builder, result);
         }
 
@@ -351,11 +356,11 @@ namespace Polochon.Tests.Messaging
             foreach (var options in invalid)
             {
                 _ = Assert.Throws<ArgumentOutOfRangeException>(() => new InboxProcessor(module, options, NullLogger<InboxProcessor>.Instance));
-                _ = Assert.Throws<ArgumentOutOfRangeException>(() => new ServiceCollection().AddModule<FakeModule>().WithInboxProcessing(options));
+                _ = Assert.Throws<ArgumentOutOfRangeException>(() => new ServiceCollection().AddPolochon(p => p.Host<FakeModule>(h => h.WithInboxProcessing(options))));
             }
 
             _ = Assert.Throws<ArgumentNullException>(() => new InboxProcessor(module, (InboxProcessingOptions)null!, NullLogger<InboxProcessor>.Instance));
-            _ = Assert.Throws<ArgumentNullException>(() => new ServiceCollection().AddModule<FakeModule>().WithInboxProcessing((InboxProcessingOptions)null!));
+            _ = Assert.Throws<ArgumentNullException>(() => new ServiceCollection().AddPolochon(p => p.Host<FakeModule>(h => h.WithInboxProcessing((InboxProcessingOptions)null!))));
         }
 
         /// <summary>Polling mode ignores the idle sweep and in-process mode ignores the clock.</summary>
@@ -374,10 +379,16 @@ namespace Polochon.Tests.Messaging
         {
             var services = new ServiceCollection();
             services.AddLogging();
-            var builder = services.AddModule<FakeModule>();
+            IHostedModuleBuilder? builder = null;
+            IHostedModuleBuilder? result = null;
 
-            var result = builder.WithInboxProcessing(new InboxProcessingOptions { Mode = InboxProcessingMode.InProcess });
+            _ = services.AddPolochon(p => p.Host<FakeModule>(h =>
+            {
+                builder = h;
+                result = h.WithInboxProcessing(new InboxProcessingOptions { Mode = InboxProcessingMode.InProcess });
+            }));
 
+            Assert.NotNull(builder);
             Assert.Same(builder, result);
             using var provider = services.BuildServiceProvider();
             Assert.Contains(provider.GetServices<IHostedService>(), hostedService => hostedService is InboxProcessor);

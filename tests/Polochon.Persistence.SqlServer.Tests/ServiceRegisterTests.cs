@@ -2,7 +2,6 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Polochon.Abstractions.Modules;
-using Polochon.Modules;
 using Xunit;
 
 namespace Polochon.Persistence.SqlServer.Tests
@@ -27,8 +26,7 @@ namespace Polochon.Persistence.SqlServer.Tests
         public async Task WithSqlServer_ReplacesTheModulesDefaultProvider()
         {
             var services = new ServiceCollection();
-            var builder = services.AddModule<FakeModule>();
-            _ = builder.WithSqlServer<FakeModule, FakeDbContext>(ConnectionString);
+            _ = services.AddPolochon(p => p.Host<FakeModule>(h => h.WithSqlServer<FakeDbContext>(ConnectionString)));
 
             using var provider = services.BuildServiceProvider();
             var module = (FakeModule)provider.GetRequiredService<IModularModule>();
@@ -48,8 +46,7 @@ namespace Polochon.Persistence.SqlServer.Tests
         public async Task WithSqlServer_AppliesTheGivenConnectionStringAndOptions()
         {
             var services = new ServiceCollection();
-            var builder = services.AddModule<FakeModule>();
-            _ = builder.WithSqlServer<FakeModule, FakeDbContext>(ConnectionString, sql => sql.CommandTimeout(42));
+            _ = services.AddPolochon(p => p.Host<FakeModule>(h => h.WithSqlServer<FakeDbContext>(ConnectionString, sql => sql.CommandTimeout(42))));
 
             using var provider = services.BuildServiceProvider();
             var module = (FakeModule)provider.GetRequiredService<IModularModule>();
@@ -76,8 +73,7 @@ namespace Polochon.Persistence.SqlServer.Tests
         public async Task WithSqlServer_RegistersTheFactory_AsScoped()
         {
             var services = new ServiceCollection();
-            var builder = services.AddModule<FakeModule>();
-            _ = builder.WithSqlServer<FakeModule, FakeDbContext>(ConnectionString);
+            _ = services.AddPolochon(p => p.Host<FakeModule>(h => h.WithSqlServer<FakeDbContext>(ConnectionString)));
 
             using var provider = services.BuildServiceProvider();
             var module = (FakeModule)provider.GetRequiredService<IModularModule>();
@@ -104,13 +100,13 @@ namespace Polochon.Persistence.SqlServer.Tests
             ScopedMarker? markerSeenByFactory = null;
 
             var services = new ServiceCollection();
-            var builder = services.AddModule<FakeModule>()
-                .ConfigureModule((moduleServices, _, _) => moduleServices.AddScoped<ScopedMarker>());
-            _ = builder.WithSqlServer<FakeModule, FakeDbContext>(sp =>
-            {
-                markerSeenByFactory = sp.GetRequiredService<ScopedMarker>();
-                return ConnectionString;
-            });
+            _ = services.AddPolochon(p => p.Host<FakeModule>(h => h
+                .ConfigureModule((moduleServices, _, _) => moduleServices.AddScoped<ScopedMarker>())
+                .WithSqlServer<FakeDbContext>(sp =>
+                {
+                    markerSeenByFactory = sp.GetRequiredService<ScopedMarker>();
+                    return ConnectionString;
+                })));
 
             using var provider = services.BuildServiceProvider();
             var module = (FakeModule)provider.GetRequiredService<IModularModule>();
@@ -130,7 +126,7 @@ namespace Polochon.Persistence.SqlServer.Tests
         public async Task Module_NotCallingWithSqlServer_StaysOnItsDefaultProvider()
         {
             var services = new ServiceCollection();
-            _ = services.AddModule<FakeModule>();
+            _ = services.AddPolochon(p => p.Host<FakeModule>());
 
             using var provider = services.BuildServiceProvider();
             var module = (FakeModule)provider.GetRequiredService<IModularModule>();
@@ -149,41 +145,38 @@ namespace Polochon.Persistence.SqlServer.Tests
         [InlineData("   ")]
         public void WithSqlServer_WithInvalidConnectionString_Throws(string? connectionString)
         {
-            var builder = new ServiceCollection().AddModule<FakeModule>();
+            var services = new ServiceCollection();
 
             // ThrowIfNullOrWhiteSpace throws ArgumentNullException for null, ArgumentException for
             // whitespace/empty - both are fine here, just not some other exception type.
-            _ = Assert.ThrowsAny<ArgumentException>(() => builder.WithSqlServer<FakeModule, FakeDbContext>(connectionString!));
+            _ = Assert.ThrowsAny<ArgumentException>(
+                () => services.AddPolochon(p => p.Host<FakeModule>(h => h.WithSqlServer<FakeDbContext>(connectionString!))));
         }
 
         /// <summary>Tests that the connection-string-factory overload throws on a null factory.</summary>
         [Fact]
         public void WithSqlServer_WithNullConnectionStringFactory_Throws()
         {
-            var builder = new ServiceCollection().AddModule<FakeModule>();
+            var services = new ServiceCollection();
 
             _ = Assert.Throws<ArgumentNullException>(
-                () => builder.WithSqlServer<FakeModule, FakeDbContext>((Func<IServiceProvider, string>)null!));
+                () => services.AddPolochon(p => p.Host<FakeModule>(h => h.WithSqlServer<FakeDbContext>((Func<IServiceProvider, string>)null!))));
         }
 
         /// <summary>Tests that WithSqlServer() throws on a null builder.</summary>
         [Fact]
         public void WithSqlServer_WithNullBuilder_Throws()
         {
-            IModularModuleBuilder<FakeModule> builder = null!;
+            IHostedModuleBuilder builder = null!;
 
-            _ = Assert.Throws<ArgumentNullException>(() => builder.WithSqlServer<FakeModule, FakeDbContext>(ConnectionString));
+            _ = Assert.Throws<ArgumentNullException>(() => builder.WithSqlServer<FakeDbContext>(ConnectionString));
         }
 
         /// <summary>Tests that WithSqlServer() returns the same builder instance for chaining.</summary>
         [Fact]
         public void WithSqlServer_ReturnsSameBuilderInstance()
         {
-            var builder = new ServiceCollection().AddModule<FakeModule>();
-
-            var result = builder.WithSqlServer<FakeModule, FakeDbContext>(ConnectionString);
-
-            Assert.Same(builder, result);
+            _ = new ServiceCollection().AddPolochon(p => p.Host<FakeModule>(h => Assert.Same(h, h.WithSqlServer<FakeDbContext>(ConnectionString))));
         }
     }
 }

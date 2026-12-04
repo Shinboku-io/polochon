@@ -183,8 +183,7 @@ namespace Polochon.Tests.Security
         public async Task WithUserIdentityReplacesProviderInModule()
         {
             var services = new ServiceCollection();
-            _ = services.AddPolochonUserIdentity();
-            _ = services.AddModule<FakeModule>().WithUserIdentity(_ => new FakeUserIdentityProvider());
+            _ = services.AddPolochon(p => p.Host<FakeModule>(h => h.WithUserIdentity(_ => new FakeUserIdentityProvider())));
 
             await using var provider = services.BuildServiceProvider();
             var module = (FakeModule)provider.GetRequiredService<IModularModule>();
@@ -198,18 +197,25 @@ namespace Polochon.Tests.Security
         [Fact(DisplayName = "WithUserIdentity returns the same builder instance")]
         public void WithUserIdentityReturnsSameBuilderInstance()
         {
-            var builder = new ServiceCollection().AddModule<FakeModule>();
+            IHostedModuleBuilder? builder = null;
+            IHostedModuleBuilder? result = null;
 
-            Assert.Same(builder, builder.WithUserIdentity(_ => new FakeUserIdentityProvider()));
+            _ = new ServiceCollection().AddPolochon(p => p.Host<FakeModule>(h =>
+            {
+                builder = h;
+                result = h.WithUserIdentity(_ => new FakeUserIdentityProvider());
+            }));
+
+            Assert.NotNull(builder);
+            Assert.Same(builder, result);
         }
 
         /// <summary><c>WithUserIdentity</c> rejects a null factory.</summary>
         [Fact(DisplayName = "WithUserIdentity throws when factory is null")]
         public void WithUserIdentityWhenFactoryNullThrows()
         {
-            var builder = new ServiceCollection().AddModule<FakeModule>();
-
-            _ = Assert.Throws<ArgumentNullException>(() => builder.WithUserIdentity(null!));
+            _ = Assert.Throws<ArgumentNullException>(() =>
+                new ServiceCollection().AddPolochon(p => p.Host<FakeModule>(h => h.WithUserIdentity(null!))));
         }
 
         /// <summary>

@@ -191,9 +191,7 @@ namespace Polochon.Tests.Messaging
         public async Task DrainInboxAsyncDrainsThenRelays()
         {
             var services = new ServiceCollection();
-            _ = services.AddPolochon();
-            _ = services.AddModule<DrainModule>();
-            _ = services.AddModule<OtherModule>();
+            _ = services.AddPolochon(p => p.Host<DrainModule>().Host<OtherModule>());
             await using var provider = services.BuildServiceProvider();
             var modules = provider.GetServices<IModularModule>().ToArray();
             foreach (var module in modules)

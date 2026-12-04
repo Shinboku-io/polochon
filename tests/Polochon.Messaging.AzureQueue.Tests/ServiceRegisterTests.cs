@@ -7,8 +7,9 @@ using Xunit;
 namespace Polochon.Messaging.AzureQueue.Tests
 {
     /// <summary>
-    /// Tests for <see cref="ServiceRegister.WithAzureQueueInbox{TModule}"/>: the module-builder
-    /// extension that swaps a module's default in-memory <see cref="IInbox"/> and
+    /// Tests for <see cref="ServiceRegister.WithAzureQueueInbox(IHostedModuleBuilder, PersistentInboxOptions)"/>
+    /// and <see cref="ServiceRegister.WithAzureQueueInbox(IModuleInboxChoice, PersistentInboxOptions)"/>: the module-builder
+    /// extensions that swap a module's default in-memory <see cref="IInbox"/> and
     /// <see cref="IPoisonQueue"/> for an Azure Storage Queue-backed pair.
     /// </summary>
     public sealed class ServiceRegisterTests
@@ -33,14 +34,34 @@ namespace Polochon.Messaging.AzureQueue.Tests
         {
             var services = new ServiceCollection();
             services.AddLogging();
-            var builder = services.AddModule<FakeModule>();
-            _ = builder.WithAzureQueueInbox(CreateOptions());
+            _ = services.AddPolochon(p => p.Host<FakeModule>(h => h.WithAzureQueueInbox(CreateOptions())));
 
             using var provider = services.BuildServiceProvider();
             var module = (FakeModule)provider.GetRequiredService<IModularModule>();
             await module.InitializeAsync();
 
             Assert.IsType<AzureQueueInbox>(module.GetRequiredService<IInbox>());
+        }
+
+        /// <summary>
+        /// A module declared with <c>WithAzureQueueInbox</c> and hosted here resolves an
+        /// <see cref="AzureQueueInbox"/> as its <see cref="IInbox"/>, and the Azure error queue as its <see cref="IPoisonQueue"/>.
+        /// </summary>
+        [Fact(DisplayName = "A module declared with WithAzureQueueInbox and hosted resolves the Azure inbox and error queue")]
+        public async Task DeclaredWithAzureQueueInboxAndHostedResolvesAzureInboxAndErrorQueue()
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            _ = services.AddPolochon(p => p
+                .Declare<FakeModule>(m => m.WithAzureQueueInbox(CreateOptions()))
+                .Host<FakeModule>());
+
+            using var provider = services.BuildServiceProvider();
+            var module = (FakeModule)provider.GetRequiredService<IModularModule>();
+            await module.InitializeAsync();
+
+            Assert.IsType<AzureQueueInbox>(module.GetRequiredService<IInbox>());
+            Assert.IsType<AzureQueuePoisonQueue>(module.GetRequiredService<IPoisonQueue>());
         }
 
         /// <summary>
@@ -52,8 +73,7 @@ namespace Polochon.Messaging.AzureQueue.Tests
         {
             var services = new ServiceCollection();
             services.AddLogging();
-            var builder = services.AddModule<FakeModule>();
-            _ = builder.WithAzureQueueInbox(CreateOptions());
+            _ = services.AddPolochon(p => p.Host<FakeModule>(h => h.WithAzureQueueInbox(CreateOptions())));
 
             using var provider = services.BuildServiceProvider();
             var module = (FakeModule)provider.GetRequiredService<IModularModule>();
@@ -69,11 +89,8 @@ namespace Polochon.Messaging.AzureQueue.Tests
         public void WithAzureQueueInbox_ReturnsSameBuilderInstance()
         {
             var services = new ServiceCollection();
-            var builder = services.AddModule<FakeModule>();
 
-            var result = builder.WithAzureQueueInbox(CreateOptions());
-
-            Assert.Same(builder, result);
+            _ = services.AddPolochon(p => p.Host<FakeModule>(h => Assert.Same(h, h.WithAzureQueueInbox(CreateOptions()))));
         }
 
         /// <summary><c>WithAzureQueueInbox</c> throws when given a null options instance.</summary>
@@ -81,9 +98,8 @@ namespace Polochon.Messaging.AzureQueue.Tests
         public void WithAzureQueueInbox_WithNullOptions_Throws()
         {
             var services = new ServiceCollection();
-            var builder = services.AddModule<FakeModule>();
 
-            Assert.Throws<ArgumentNullException>(() => builder.WithAzureQueueInbox(null!));
+            Assert.Throws<ArgumentNullException>(() => services.AddPolochon(p => p.Host<FakeModule>(h => h.WithAzureQueueInbox(null!))));
         }
 
         /// <summary><c>WithAzureQueueInbox</c> refuses invalid options at registration, not when the module first resolves its inbox.</summary>
@@ -94,12 +110,11 @@ namespace Polochon.Messaging.AzureQueue.Tests
         public void WithAzureQueueInboxRejectsInvalidOptions(int warningThreshold, int visibilitySeconds)
         {
             var services = new ServiceCollection();
-            var builder = services.AddModule<FakeModule>();
             var options = CreateOptions();
             options.DequeueCountWarningThreshold = warningThreshold;
             options.VisibilityTimeout = TimeSpan.FromSeconds(visibilitySeconds);
 
-            _ = Assert.Throws<ArgumentOutOfRangeException>(() => builder.WithAzureQueueInbox(options));
+            _ = Assert.Throws<ArgumentOutOfRangeException>(() => services.AddPolochon(p => p.Host<FakeModule>(h => h.WithAzureQueueInbox(options))));
         }
 
         /// <summary>The obsolete <c>MaxDequeueCount</c> still compiles, and now only sets the warning threshold.</summary>

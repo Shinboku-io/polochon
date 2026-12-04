@@ -16,7 +16,7 @@ namespace Polochon.FeatureManagement
         /// <summary>
         /// Registers feature management on the host, reading feature definitions from the host's
         /// configuration (the <c>FeatureManagement</c> section). Chain this after <c>AddPolochon()</c>,
-        /// e.g. <c>services.AddPolochon().WithFeatureManagement()</c>, so modules registered with
+        /// e.g. <c>services.AddPolochon(p => ...).WithFeatureManagement()</c>, so modules registered with
         /// <c>WithFeatureManagement()</c> can evaluate those definitions.
         /// </summary>
         /// <param name="services">The host's service collection.</param>
@@ -59,12 +59,10 @@ namespace Polochon.FeatureManagement
         /// exposes the host's flags named <c>{module name}.{flag}</c> under their short name (the host's
         /// <c>inventory.BulkImport</c> is <c>BulkImport</c> in the <c>inventory</c> module); other flags are
         /// invisible to the module. Requires the host to register feature management too, e.g.
-        /// <c>services.AddPolochon().WithFeatureManagement()</c>; module initialization fails otherwise.
+        /// <c>services.AddPolochon(p => ...).WithFeatureManagement()</c>; module initialization fails otherwise.
         /// </summary>
-        /// <typeparam name="TModule">The module type this builder was created for.</typeparam>
-        /// <param name="builder">The module builder to configure.</param>
-        public static IModularModuleBuilder<TModule> WithFeatureManagement<TModule>(this IModularModuleBuilder<TModule> builder)
-            where TModule : IModularModule
+        /// <param name="builder">The hosted module's builder.</param>
+        public static IHostedModuleBuilder WithFeatureManagement(this IHostedModuleBuilder builder)
             => builder.WithFeatureManagement(static _ => { });
 
         /// <summary>
@@ -73,16 +71,14 @@ namespace Polochon.FeatureManagement
         /// exposes the host's flags named <c>{module name}.{flag}</c> under their short name; other flags are
         /// invisible to the module. <paramref name="configureFeatureManagement"/> customizes evaluation
         /// within this module only, e.g. adding a custom feature filter or targeting. Requires the host to
-        /// register feature management too, e.g. <c>services.AddPolochon().WithFeatureManagement()</c>; module
+        /// register feature management too, e.g. <c>services.AddPolochon(p => ...).WithFeatureManagement()</c>; module
         /// initialization fails otherwise.
         /// </summary>
-        /// <typeparam name="TModule">The module type this builder was created for.</typeparam>
-        /// <param name="builder">The module builder to configure.</param>
+        /// <param name="builder">The hosted module's builder.</param>
         /// <param name="configureFeatureManagement">A callback used to customize the module's feature management.</param>
-        public static IModularModuleBuilder<TModule> WithFeatureManagement<TModule>(
-            this IModularModuleBuilder<TModule> builder,
+        public static IHostedModuleBuilder WithFeatureManagement(
+            this IHostedModuleBuilder builder,
             Action<IFeatureManagementBuilder> configureFeatureManagement)
-            where TModule : IModularModule
         {
             ArgumentNullException.ThrowIfNull(builder);
             ArgumentNullException.ThrowIfNull(configureFeatureManagement);
@@ -94,7 +90,7 @@ namespace Polochon.FeatureManagement
                 var hostProvider = hostServices.GetService<IFeatureDefinitionProvider>()
                     ?? throw new InvalidOperationException(
                         $"Module '{module.Name}' uses feature management, but the host has no {nameof(IFeatureDefinitionProvider)} registered. " +
-                        "Register feature management on the host (e.g. services.AddPolochon().WithFeatureManagement()).");
+                        "Register feature management on the host (e.g. services.AddPolochon(p => ...).WithFeatureManagement()).");
 
                 configureFeatureManagement(services.AddFeatureManagement());
 

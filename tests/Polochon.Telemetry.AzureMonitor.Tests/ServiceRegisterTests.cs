@@ -7,7 +7,6 @@ using OpenTelemetry.Logs;
 using OpenTelemetry.Trace;
 using Polochon.Abstractions.Modules;
 using Polochon.Abstractions.Telemetry;
-using Polochon.Modules;
 using Polochon.Telemetry.OpenTelemetry;
 using Xunit;
 
@@ -56,10 +55,9 @@ namespace Polochon.Telemetry.AzureMonitor.Tests
             // Arrange
             var activities = new List<Activity>();
             var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
-            _ = builder.Services.AddPolochon()
+            _ = builder.Services.AddPolochon(p => p.Host<FakeModule>())
                 .WithOpenTelemetry(options => options.ConfigureTracing = tracing => tracing.AddInMemoryExporter(activities))
                 .WithAzureMonitor(ConfigureOffline);
-            _ = builder.Services.AddModule<FakeModule>();
             using var host = builder.Build();
             await host.StartAsync(TestContext.Current.CancellationToken);
 
@@ -81,14 +79,13 @@ namespace Polochon.Telemetry.AzureMonitor.Tests
             // Arrange
             var activities = new List<Activity>();
             var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
-            _ = builder.Services.AddPolochon()
+            _ = builder.Services.AddPolochon(p => p.Host<FakeModule>())
                 .WithOpenTelemetry(options =>
                 {
                     options.SamplingRate = 0;
                     options.ConfigureTracing = tracing => tracing.AddInMemoryExporter(activities);
                 })
                 .WithAzureMonitor(ConfigureOffline);
-            _ = builder.Services.AddModule<FakeModule>();
             using var host = builder.Build();
             await host.StartAsync(TestContext.Current.CancellationToken);
 

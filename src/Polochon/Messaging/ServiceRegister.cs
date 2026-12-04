@@ -17,27 +17,24 @@ namespace Polochon.Messaging
         /// republishes it through the module's own notification pipeline.
         /// </summary>
         /// <remarks>
-        /// Opt-in, and per module, deliberately: unlike <see cref="EventBus"/> (registered
-        /// unconditionally by <c>AddPolochon()</c>), a process should only ever consume the inbox of
-        /// the module(s) it actually hosts - see the remarks on <see cref="InboxProcessor"/>. Chain
-        /// after <c>services.AddModule&lt;TModule&gt;()</c>, e.g.
-        /// <c>services.AddModule&lt;TModule&gt;().WithInboxProcessing()</c>.
+        /// Opt-in, and per module, deliberately: a process should only ever consume the inbox of the
+        /// module(s) it actually hosts - see the remarks on <see cref="InboxProcessor"/>. Hence on
+        /// <c>Host</c> only, e.g. <c>p.Host&lt;TModule&gt;(h => h.WithInboxProcessing())</c>.
         /// </remarks>
-        /// <typeparam name="TModule">The concrete module type the builder was created for.</typeparam>
-        /// <param name="builder">The module builder to configure.</param>
+        /// <param name="builder">The hosted module's builder.</param>
         /// <param name="clock">How often to read the module's inbox. Defaults to <see cref="InboxProcessor.DefaultClock"/>.</param>
-        /// <exception cref="InvalidOperationException"><typeparamref name="TModule"/> is registered as an inbox facade (<c>AddInboxFacade</c>).</exception>
-        public static IModularModuleBuilder<TModule> WithInboxProcessing<TModule>(
-            this IModularModuleBuilder<TModule> builder,
-            TimeSpan? clock = null)
-            where TModule : ModuleBase
+        /// <returns>The same builder, for chaining.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <c>null</c>.</exception>
+        public static IHostedModuleBuilder WithInboxProcessing(this IHostedModuleBuilder builder, TimeSpan? clock = null)
         {
-            ThrowIfInboxFacade(builder);
+            ArgumentNullException.ThrowIfNull(builder);
+
             var interval = clock ?? InboxProcessor.DefaultClock;
+            var moduleType = builder.ModuleType;
 
             return builder.ConfigureHostServices(services =>
                 services.AddHostedService(sp => new InboxProcessor(
-                    sp.GetServices<IModularModule>().OfType<TModule>().Single(),
+                    HostedModule(sp, moduleType),
                     interval,
                     sp.GetRequiredService<ILogger<InboxProcessor>>())));
         }
@@ -55,29 +52,25 @@ namespace Polochon.Messaging
         /// Queue) is then only read when a message is actually delivered, instead of every
         /// <see cref="InboxProcessingOptions.Clock"/>. Keep <see cref="InboxProcessingMode.Polling"/>
         /// when other processes can deliver into this module's inbox. Opt-in and per module for the
-        /// same reasons as <see cref="WithInboxProcessing{TModule}(IModularModuleBuilder{TModule}, TimeSpan?)"/>.
+        /// same reasons as <see cref="WithInboxProcessing(IHostedModuleBuilder, TimeSpan?)"/>.
         /// </remarks>
-        /// <typeparam name="TModule">The concrete module type the builder was created for.</typeparam>
-        /// <param name="builder">The module builder to configure.</param>
+        /// <param name="builder">The hosted module's builder.</param>
         /// <param name="options">When to read the module's inbox.</param>
+        /// <returns>The same builder, for chaining.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="builder"/> or <paramref name="options"/> is <c>null</c>.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="options"/> is invalid - see <see cref="InboxProcessingOptions"/>.</exception>
-        /// <exception cref="InvalidOperationException"><typeparamref name="TModule"/> is registered as an inbox facade (<c>AddInboxFacade</c>).</exception>
-        public static IModularModuleBuilder<TModule> WithInboxProcessing<TModule>(
-            this IModularModuleBuilder<TModule> builder,
-            InboxProcessingOptions options)
-            where TModule : ModuleBase
+        public static IHostedModuleBuilder WithInboxProcessing(this IHostedModuleBuilder builder, InboxProcessingOptions options)
         {
             ArgumentNullException.ThrowIfNull(builder);
             ArgumentNullException.ThrowIfNull(options);
 
             // Fail at registration, not when the host starts the processor.
             options.Validate();
-            ThrowIfInboxFacade(builder);
+            var moduleType = builder.ModuleType;
 
             return builder.ConfigureHostServices(services =>
                 services.AddHostedService(sp => new InboxProcessor(
-                    sp.GetServices<IModularModule>().OfType<TModule>().Single(),
+                    HostedModule(sp, moduleType),
                     options,
                     sp.GetRequiredService<ILogger<InboxProcessor>>())));
         }
@@ -95,15 +88,30 @@ namespace Polochon.Messaging
         /// (<see cref="QueueAdministrationCodes.NotEnabled"/>) until it is given a policy: who may
         /// read or change a module's queues is the application's decision. The policy is resolved in
         /// the request's DI scope, from the module's container, and checks each request after its
-        /// own arguments and before any validator or handler of the application.
+        /// own arguments and before any validator or handler of the application. On a declaration,
+        /// it applies wherever the module is known, facades included: their queues are real.
         /// </remarks>
-        /// <typeparam name="TModule">The module type the builder was created for.</typeparam>
         /// <typeparam name="TPolicy">The application's policy, deciding which requests may run.</typeparam>
-        /// <param name="builder">The module builder to configure.</param>
+        /// <param name="builder">The module's declaration.</param>
         /// <returns>The same builder, for chaining.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <c>null</c>.</exception>
-        public static IModularModuleBuilder<TModule> WithQueueAdministration<TModule, TPolicy>(this IModularModuleBuilder<TModule> builder)
-            where TModule : IModularModule
+        public static IDurableModuleDeclaration WithQueueAdministration<TPolicy>(this IDurableModuleDeclaration builder)
+            where TPolicy : class, IQueueAdministrationPolicy
+        {
+            ArgumentNullException.ThrowIfNull(builder);
+
+            return builder.Configure((services, _, _) => services.AddScoped<IQueueAdministrationPolicy, TPolicy>());
+        }
+
+        /// <summary>
+        /// Enables the queue administration requests for a hosted module, as allowed by
+        /// <typeparamref name="TPolicy"/> - see <see cref="WithQueueAdministration{TPolicy}(IDurableModuleDeclaration)"/>.
+        /// </summary>
+        /// <typeparam name="TPolicy">The application's policy, deciding which requests may run.</typeparam>
+        /// <param name="builder">The hosted module's builder.</param>
+        /// <returns>The same builder, for chaining.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <c>null</c>.</exception>
+        public static IHostedModuleBuilder WithQueueAdministration<TPolicy>(this IHostedModuleBuilder builder)
             where TPolicy : class, IQueueAdministrationPolicy
         {
             ArgumentNullException.ThrowIfNull(builder);
@@ -111,14 +119,8 @@ namespace Polochon.Messaging
             return builder.ConfigureModule((services, _, _) => services.AddScoped<IQueueAdministrationPolicy, TPolicy>());
         }
 
-        private static void ThrowIfInboxFacade<TModule>(IModularModuleBuilder<TModule> builder)
-            where TModule : ModuleBase
-        {
-            if (builder is ModularModuleBuilder<TModule> { IsInboxFacade: true })
-            {
-                throw new InvalidOperationException($"{typeof(TModule).Name} is registered as an inbox facade (AddInboxFacade): its inbox is processed by the process that hosts the module (AddModule), not this one.");
-            }
-        }
+        private static ModuleBase HostedModule(IServiceProvider services, Type moduleType)
+            => services.GetServices<IModularModule>().OfType<ModuleBase>().Single(module => module.GetType() == moduleType);
 
         /// <summary>
         /// Drains <typeparamref name="TModule"/>'s inbox once (see <see cref="ModuleBase.ProcessInboxAsync"/>),
@@ -130,8 +132,8 @@ namespace Polochon.Messaging
         /// For a module deployed on its own and run on demand - e.g. an Azure Container Apps job that
         /// KEDA starts when the module's inbox queue has messages - instead of
         /// <c>WithInboxProcessing</c> polling it. Don't also register <c>WithInboxProcessing</c> for
-        /// that module in the same process. Register every module the drained one publishes to
-        /// (with its persistent inbox, without processing) so the bus can deliver to them. The host
+        /// that module in the same process. Like every host, this one knows every module (their
+        /// declarations), so its event bus can deliver to the ones the drained module publishes to. The host
         /// must be started first, since modules are initialized when it starts:
         /// <code>
         /// using var host = builder.Build();
@@ -146,17 +148,20 @@ namespace Polochon.Messaging
         /// <param name="cancellationToken">Stops the drain between two messages and the relay between two outbox reads.</param>
         /// <returns>How many messages were read from the inbox, and how many of them failed.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="services"/> is <c>null</c>.</exception>
-        /// <exception cref="InvalidOperationException"><typeparamref name="TModule"/> is not registered exactly once, Polochon is not registered (<c>AddPolochon()</c>), or the module has not been initialized.</exception>
+        /// <exception cref="InvalidOperationException"><typeparamref name="TModule"/> is not hosted, or the module has not been initialized.</exception>
         public static async Task<InboxDrainResult> DrainInboxAsync<TModule>(this IServiceProvider services, CancellationToken cancellationToken = default)
             where TModule : ModuleBase
         {
             ArgumentNullException.ThrowIfNull(services);
 
             var module = services.GetServices<IModularModule>().OfType<TModule>().Single();
-            var eventBus = services.GetRequiredService<EventBus>();
+            var eventBus = services.GetService<EventBus>();
 
             var result = await module.ProcessInboxAsync(cancellationToken);
-            await eventBus.RelayPendingMessagesAsync(cancellationToken);
+            if (eventBus is not null)
+            {
+                await eventBus.RelayPendingMessagesAsync(cancellationToken);
+            }
 
             return result;
         }

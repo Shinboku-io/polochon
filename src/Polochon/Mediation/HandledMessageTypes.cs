@@ -6,7 +6,7 @@ namespace Polochon.Mediation
 {
     /// <summary>
     /// The integration events, commands and queries a module's handlers handle, read from its types
-    /// without registering (nor building) any handler: what an inbox facade knows of its module.
+    /// without registering (nor building) any handler: what a facade knows of its module.
     /// </summary>
     internal sealed class HandledMessageTypes
     {

@@ -31,18 +31,17 @@ using Polochon.FeatureManagement.Azure;
 
 var builder = WebApplication.CreateBuilder(args); // or Host.CreateApplicationBuilder(args)
 
-builder.Services.AddPolochon();
+builder.Services.AddPolochon(p => p
+    .Host<InventoryModule>(h => h.WithFeatureManagement()));
 
 builder.AddAzureAppConfigurationFeatureFlags(options =>
 {
     options.Endpoint = new Uri(builder.Configuration["AppConfiguration:Endpoint"]!);
     options.Label = builder.Environment.EnvironmentName;
 });
-
-builder.Services.AddInventory().WithFeatureManagement();
 ```
 
-`AddAzureAppConfigurationFeatureFlags()` adds the store as a configuration source (feature flags only), registers feature management on the host, and starts a background service that refreshes the flags. You don't need `AddPolochon().WithFeatureManagement()` on top. Calling it anyway, before or after, to add host-level filters is safe: it reuses this registration.
+`AddAzureAppConfigurationFeatureFlags()` adds the store as a configuration source (feature flags only), registers feature management on the host, and starts a background service that refreshes the flags. You don't need `AddPolochon(p => ...).WithFeatureManagement()` on top. Calling it anyway, before or after, to add host-level filters is safe: it reuses this registration.
 
 A module handler just injects `IFeatureManager`:
 
@@ -186,8 +185,9 @@ internal sealed class StoresFilter : IContextualFeatureFilter<StoreContext>
 
 ```csharp
 // Host
-builder.Services.AddInventory()
-    .WithFeatureManagement(featureManagement => featureManagement.AddFeatureFilter<StoresFilter>());
+builder.Services.AddPolochon(p => p
+    .Host<InventoryModule>(h => h
+        .WithFeatureManagement(featureManagement => featureManagement.AddFeatureFilter<StoresFilter>())));
 
 // Module
 var enabled = await featureManager.IsEnabledAsync("BulkImport", new StoreContext { Code = "STORE-042" });

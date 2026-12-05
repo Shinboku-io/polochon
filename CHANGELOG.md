@@ -115,6 +115,82 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   SQL Server, and two modules swapped to SQL Server in one process failed with "A call was made to
   'ConfigureWarnings' that changed an option that must be constant".
 
+### Migrating from 0.8
+
+**1. Registration.** Describe every module in one `AddPolochon` call. Every host declares every module (write
+the declarations once, in an extension method on `PolochonBuilder`), then hosts the ones it runs:
+
+```csharp
+// 0.8
+services.AddPolochon();
+services.AddModule<SalesModule>()
+    .WithAzureQueueInbox(salesInbox)
+    .WithSqlServer<SalesModule, SalesDbContext>(connectionString)
+    .WithSqlServerOutbox<SalesModule, SalesDbContext>()
+    .WithSqlServerErrorQueue<SalesModule, SalesDbContext>()
+    .WithInboxProcessing();
+services.AddInboxFacade<BillingModule>().WithAzureQueueInbox(billingInbox);
+
+// 0.9
+services.AddPolochon(p => p
+    .Declare<SalesModule>(m => m
+        .WithAzureQueueInbox(salesInbox)
+        .WithSqlServer<SalesDbContext>(connectionString)
+        .WithSqlServerOutbox<SalesDbContext>()
+        .WithSqlServerPoisonQueue<SalesDbContext>())
+    .Declare<BillingModule>(m => m.WithAzureQueueInbox(billingInbox))   // a facade here
+    .Host<SalesModule>(h => h.WithAutoInboxProcessing()));
+```
+
+A module hosted with in-memory queues and no other process (a monolith) needs no declaration:
+`p.Host<SalesModule>(...)`. Then:
+
+| 0.8 | 0.9 |
+|---|---|
+| `AddModule<T>()`, `AddInboxFacade<T>()`, `IModularModuleBuilder<T>` | `p.Host<T>(h => ...)`, `p.Declare<T>(m => ...)`, the module builders |
+| `WithInboxProcessing(...)` | `WithAutoInboxProcessing(...)`, on `Host<T>` only |
+| `WithSqlServer<TModule, TContext>`, `WithSqlServerOutbox<TModule, TContext>`, `WithQueueAdministration<TModule, TPolicy>` | the same with their own type argument only |
+| `WithSqlServerErrorQueue<TModule, TContext>`, `AddPolochonErrorQueue(schema, table)` | `WithSqlServerPoisonQueue<TContext>`, `AddPolochonPoisonQueue(o => ...)` |
+| `AddPolochonOutbox(schema, table)` | `AddPolochonOutbox(o => { o.Schema = ...; o.TableName = ...; })` |
+| `IErrorQueue`, `IErrorQueueMonitor` | `IPoisonQueue`, `IPoisonQueueMonitor`; for the outbox, `IOutboxMonitor.ErrorQueue` |
+| `ModuleQueue.ErrorQueue`; `DeleteErrorMessageCommand(module, id)` and the other dead-letter commands | `ModuleQueue.OutboxErrors` or `ModuleQueue.PoisonQueue`, passed to those commands |
+| `ConfigureModule((services, module, host) => ...)` with a typed module | the same on `Host<T>`, with `module` as `IModularModule` |
+| `ModuleBase.IsInboxFacade` | `ModuleBase.IsFacade` |
+| Azure `PersistentInboxOptions.ErrorQueueName` | `PoisonQueueName` (same default, `error-queue`): rename the configuration key |
+
+A declared module with a custom durable inbox (`WithDurableInbox`) also needs a durable poison queue. Deploy the
+hosts running the event bus first, so they know every module before anyone writes to it.
+
+**2. SQL Server schema.** Add a migration for every `DbContext` mapping Polochon's tables:
+
+- `AddPolochonOutbox()` now also maps the outbox's error queue, a new `OutboxErrors` table. The outbox table
+  itself is unchanged.
+- The poison queue (0.8's error queue) has the same columns, under a new default name, `PoisonMessages`. Either
+  keep the existing table, `AddPolochonPoisonQueue(o => o.TableName = "ErrorMessages")`, which needs no schema
+  change; or adopt the new name. **Check the generated migration**: since the mapped type changed (`ErrorRecord`
+  became `PoisonRecord`), EF Core may drop `ErrorMessages` and create `PoisonMessages` instead of renaming it,
+  losing its rows. Move them in the migration, after creating `PoisonMessages` and before dropping
+  `ErrorMessages` (`[schema]` being the context's schema):
+
+  ```csharp
+  migrationBuilder.Sql("""
+      INSERT INTO [schema].[PoisonMessages] ([Id], [MessageType], [Content], [Error], [Source], [SourceMessageId], [Attempt], [FailedAt])
+      SELECT [Id], [MessageType], [Content], [Error], [Source], [SourceMessageId], [Attempt], [FailedAt]
+      FROM [schema].[ErrorMessages];
+      """);
+  ```
+
+- 0.8's single error queue also held messages abandoned from the outbox. They move to the poison queue with the
+  others, but requeueing one there sends it to its own module's inbox, as 0.8 did (#40). Find them, and
+  republish the events that still need delivering rather than requeueing them:
+
+  ```sql
+  SELECT * FROM [schema].[PoisonMessages] WHERE [Error] LIKE '%Abandoned from the outbox monitor:%';
+  ```
+
+**3. Azure Storage Queues.** Rename `ErrorQueueName` to `PoisonQueueName` in configuration. The queues
+themselves are unchanged: Polochon never creates them, so keep provisioning them with your infrastructure.
+
 ## [0.8.0] - 2026-12-04
 
 Minor release: modules hosted in another process can receive events through an inbox facade, and

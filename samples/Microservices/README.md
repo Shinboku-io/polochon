@@ -56,4 +56,4 @@ polochon.Declare<CatalogModule>(m => m
 - **Facades.** A module declared but not hosted is a facade: the host's event bus delivers the events it handles to its inbox, and refuses its commands and queries. `Shop.EventBus` hosts no module at all: it only relays every module's outbox to every facade's inbox.
 - **Without the event bus.** The two APIs leave relaying to `Shop.EventBus`. Polochon checks at startup that a module hosted there has a durable outbox, since the event bus host must be able to read it.
 - **Relay delay.** A SQL Server outbox written by another process is read every `SqlServerOutboxOptions.IdlePollInterval` (10 s by default), which bounds how long an event waits for the event bus host.
-- **Deploy order.** Deploy the event bus host first when a new module appears: an event bus that does not know a module keeps the messages it owes it until it does.
+- **Deploy order.** Deploy the event bus host first when a module is added: an event bus does not deliver to a module it does not know, so until it knows the new one, the events it relays do not go to it.

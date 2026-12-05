@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <ItemGroup>
+    <ProjectReference Include="../../Shop/Shop.Hosting/Shop.Hosting.csproj" />
+    <ProjectReference Include="../../Shop/Shop.Endpoints/Shop.Endpoints.csproj" />
+  </ItemGroup>
+</Project>

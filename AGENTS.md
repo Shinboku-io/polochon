@@ -21,9 +21,10 @@ kernel/
 │   ├── Polochon.Tests/IntegrationTests/              # Integration tests
 │   └── Polochon.ContractTests/                  # Contract validation tests
 ├── samples/
-│   ├── ConsoleApp/                     # Basic usage samples
-│   ├── WebApi/                         # Web API integration sample
-│   └── BlazorApp/                      # Blazor integration sample
+│   ├── Shop/                           # The modules every sample runs, and their shared declarations
+│   ├── Monolith/                       # Every module in one process, in memory
+│   ├── Microservices/                  # One process per module and an event bus host (SQL Server, Azurite)
+│   └── ConsoleDrain/                   # A job draining a module's inbox once
 ├── docs/
 │   ├── api/                           # Public API documentation
 │   ├── architecture/                  # Architecture overview
@@ -193,9 +194,13 @@ Each package should include:
 
 ### Sample Projects
 
-- **ConsoleApp**: Minimal console application using kernel
-- **WebApi**: ASP.NET Core Web API with kernel integration
-- **BlazorApp**: Blazor application demonstrating UI patterns
+One shop (`samples/Shop`: a catalog and an orders module), deployed three ways:
+
+- **Monolith**: every module in one ASP.NET Core process, local modules with in-memory queues
+- **Microservices**: one process per module, built from the same declarations, plus an event bus host of facades; SQL Server outboxes and Azure Storage Queue inboxes (`docker-compose.yml`)
+- **ConsoleDrain**: a job running `RunInboxDrainAsync` on the orders inbox of the Microservices deployment
+
+Samples reference `src/` projects, target `net10.0` only (`samples/Directory.Build.props`) and are in `Shinboku.Polochon.slnx`, so CI builds them. They create their databases and queues on first run: say so in comments, as an application would not.
 
 ### Sample Maintenance
 

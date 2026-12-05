@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The shop's HTTP endpoints, mapped by the monolith and by each microservice for the modules it hosts. -->
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Shop.Contracts/Shop.Contracts.csproj" />
+  </ItemGroup>
+</Project>

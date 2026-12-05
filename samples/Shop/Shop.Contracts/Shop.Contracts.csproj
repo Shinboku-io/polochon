@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- What the modules expose to hosts and to each other: commands, queries and integration events. -->
+  <ItemGroup>
+    <ProjectReference Include="../../../src/Polochon.Abstractions/Polochon.Abstractions.csproj" />
+  </ItemGroup>
+</Project>

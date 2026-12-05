@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whole program of a job: it starts the host, drains, relays, stops the host, and returns the exit code
   (`0` every message handled, `1` a message failed or a queue could not be used, `2` it could not run).
   At startup, the host logs each module whose inbox is not processed automatically.
+- **Samples** (`samples/`): one shop deployed as a monolith, as microservices with an event bus host of
+  facades (SQL Server and Azure Storage Queues), and with an inbox drain job.
 
 ### Changed (breaking)
 

@@ -80,9 +80,11 @@ namespace Polochon.Messaging
                     throw new InvalidOperationException($"The inbox of {moduleType.Name} is already processed automatically: call WithAutoInboxProcessing once.");
                 }
 
+                // Not AddHostedService: its TryAddEnumerable keeps one InboxProcessor per host, and
+                // would silently drop every module's processor but the first.
                 _ = services
                     .AddSingleton(new AutoInboxProcessing(moduleType))
-                    .AddHostedService(sp => create(HostedModule(sp, moduleType), sp));
+                    .AddSingleton<IHostedService>(sp => create(HostedModule(sp, moduleType), sp));
             });
         }
 

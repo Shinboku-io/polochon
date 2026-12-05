@@ -133,7 +133,12 @@ namespace Polochon.Persistence.SqlServer
                 // after the module's own default (e.g. UseInMemoryDatabase) already ran, would
                 // silently do nothing unless what's already there is removed first. RemoveAll on
                 // the non-generic DbContextOptions assumes one DbContext type per module, true of
-                // every module in this kernel today.
+                // every module in this kernel today. Since EF Core 9, AddDbContextFactory also
+                // registers each configuration callback as an IDbContextOptionsConfiguration<TContext>,
+                // all of them applied in turn: left in place, the default's (e.g. UseInMemoryDatabase)
+                // would still configure the context, and modules swapped to SQL Server in one
+                // process would hand the shared internal services different options.
+                services.RemoveAll<IDbContextOptionsConfiguration<TContext>>();
                 services.RemoveAll<TContext>();
                 services.RemoveAll<DbContextOptions<TContext>>();
                 services.RemoveAll<DbContextOptions>();

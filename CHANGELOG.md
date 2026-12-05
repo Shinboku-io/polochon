@@ -105,6 +105,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   poison message requeued concurrently is also written to the inbox once.
 - Abandoning an outbox message no longer ignores the lease: a message the event bus is relaying, some
   destinations of which may already have it, is left alone (`AbandonOutcome.Leased`).
+- **Every module processed automatically now gets its inbox processor.** With several modules given
+  inbox processing in one host, only the first one's inbox was processed: the others' processors were
+  silently dropped (`AddHostedService` keeps one registration per type), and their inboxes filled up.
+- **`WithSqlServer` replaces a module's default provider entirely.** Since EF Core 9 the default
+  configuration (e.g. `UseInMemoryDatabase` in `ConfigureAdditionalServices`) was still applied on top of
+  SQL Server, and two modules swapped to SQL Server in one process failed with "A call was made to
+  'ConfigureWarnings' that changed an option that must be constant".
 
 ## [0.8.0] - 2026-12-04
 

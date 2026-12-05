@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 using Polochon.Abstractions.Modules;
@@ -226,6 +227,40 @@ namespace Polochon.Tests
             Assert.False(provider.GetRequiredService<PolochonOptions>().EnableEventBus);
             Assert.Null(provider.GetService<EventBus>());
             Assert.Null(provider.GetService<EventBusOptions>());
+        }
+
+        /// <summary>
+        /// The host starts hosted services in registration order: the lifecycle service, which
+        /// initializes the modules, must come before the hosted services a module's builder adds
+        /// (an inbox processor reads its module's inbox as it starts) and before the event bus. Every
+        /// module processed automatically gets its own processor.
+        /// </summary>
+        [Fact(DisplayName = "The lifecycle service starts before every module's inbox processor and the event bus")]
+        public async Task LifecycleServiceStartsFirst()
+        {
+            var services = new ServiceCollection().AddLogging();
+            _ = services.AddPolochon(p => p
+                .Host<AlphaModule>(h => h.WithAutoInboxProcessing())
+                .Host<BetaModule>(h => h.WithAutoInboxProcessing()));
+            await using var provider = services.BuildServiceProvider();
+            var hosted = provider.GetServices<IHostedService>().ToList();
+
+            Assert.Collection(
+                hosted,
+                first => Assert.IsType<LifecycleService>(first),
+                second => Assert.IsType<InboxProcessor>(second),
+                third => Assert.IsType<InboxProcessor>(third),
+                fourth => Assert.IsType<EventBus>(fourth));
+
+            foreach (var service in hosted)
+            {
+                await service.StartAsync(CancellationToken.None);
+            }
+
+            foreach (var service in Enumerable.Reverse(hosted))
+            {
+                await service.StopAsync(CancellationToken.None);
+            }
         }
 
         /// <summary>Polochon is added once per host, with every module in that single call.</summary>

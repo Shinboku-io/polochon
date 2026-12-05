@@ -42,11 +42,18 @@ namespace Polochon
             }
 
             var builder = new PolochonBuilder(services);
+
+            // The hosts start hosted services in registration order: the lifecycle service, which
+            // initializes the modules, comes before every hosted service a module's builder adds
+            // (e.g. an inbox processor) and before the event bus.
+            _ = services
+                .AddSingleton(builder.Options)
+                .AddHostedService<LifecycleService>();
+
             configure?.Invoke(builder);
             CheckLocalModules(builder);
 
             _ = services
-                .AddSingleton(builder.Options)
                 .AddPolochonLogging()
                 .AddPolochonUserIdentity()
                 .AddSingleton<IPolochonDispatcher, PolochonRouter>();
@@ -64,7 +71,7 @@ namespace Polochon
                     .AddHostedService(provider => provider.GetRequiredService<EventBus>());
             }
 
-            return services.AddHostedService<LifecycleService>();
+            return services;
         }
 
         /// <summary>

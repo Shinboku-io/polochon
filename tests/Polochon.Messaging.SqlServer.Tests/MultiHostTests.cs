@@ -138,16 +138,20 @@ namespace Polochon.Messaging.SqlServer.Tests
 
         /// <summary>
         /// The declarations every host applies, as an application would share them: both modules
-        /// keep their outbox and poison queue in the shared database, each with its durable inbox.
+        /// keep their outbox in the shared database, each with its durable inbox and poison queue.
         /// </summary>
         private PolochonBuilder Declarations(PolochonBuilder p)
             => p
-                .Declare<SourceModule>(m => Database(m.WithDurableInbox(_ => sourceInbox))
-                    .WithSqlServerOutbox<OutboxTestDbContext>()
-                    .WithSqlServerPoisonQueue<OutboxTestDbContext>())
-                .Declare<DestinationModule>(m => Database(m.WithDurableInbox(_ => destinationInbox))
-                    .WithSqlServerOutbox<OutboxTestDbContext>()
-                    .WithSqlServerPoisonQueue<OutboxTestDbContext>());
+                .Declare<SourceModule>(m => Database(DurableInbox(m, sourceInbox))
+                    .WithSqlServerOutbox<OutboxTestDbContext>())
+                .Declare<DestinationModule>(m => Database(DurableInbox(m, destinationInbox))
+                    .WithSqlServerOutbox<OutboxTestDbContext>());
+
+        // An inbox and its poison queue are a pair: the stand-in inbox gets a stand-in poison queue.
+        private static IDurableModuleDeclaration DurableInbox(IModuleInboxChoice declaration, RecordingInbox inbox)
+            => declaration
+                .ConfigureInfrastructure((services, _, _) => services.AddSingleton<IPoisonQueue, StandInPoisonQueue>())
+                .WithDurableInbox(_ => inbox);
 
         private IDurableModuleDeclaration Database(IDurableModuleDeclaration declaration)
         {
@@ -182,6 +186,16 @@ namespace Polochon.Messaging.SqlServer.Tests
         private sealed class DestinationHandler : INotificationHandler<OutboxTestEvent>
         {
             public ValueTask Handle(OutboxTestEvent notification, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+        }
+
+        /// <summary>Stands for a durable poison queue: these tests never dead-letter.</summary>
+        private sealed class StandInPoisonQueue : IPoisonQueue
+        {
+            public ValueTask PublishFailedMessageAsync(IIntegrationEvent message, Exception exception, CancellationToken cancellationToken)
+                => ValueTask.CompletedTask;
+
+            public ValueTask PublishUnreadableMessageAsync(UnreadableMessage message, Exception exception, CancellationToken cancellationToken)
+                => ValueTask.CompletedTask;
         }
 
         /// <summary>Stands for a durable inbox: records what it is given, and is read empty.</summary>

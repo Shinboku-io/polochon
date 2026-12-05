@@ -15,6 +15,12 @@ namespace Polochon.Messaging.SqlServer
     /// from, kept until deleted from its monitor (<see cref="IPoisonQueueMonitor"/>).
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// No longer registered on its own (since 0.9.1): an inbox and its poison queue are a pair of the
+    /// same technology, and this package has no inbox yet. Create one directly to drain the rows an
+    /// earlier version wrote: read them with <see cref="PeekAsync"/>, then
+    /// <see cref="RequeueAsync"/> each into the module's inbox, or delete them.
+    /// </para>
     /// Each message is written in a transaction of its own, and the write throws if it fails: the
     /// caller then keeps the message where it was.
     /// </remarks>

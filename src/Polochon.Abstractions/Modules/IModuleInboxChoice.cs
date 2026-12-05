@@ -28,7 +28,8 @@ namespace Polochon.Abstractions.Modules
         /// </summary>
         /// <remarks>
         /// The inbox dead-letters through the module's <see cref="IPoisonQueue"/>, still the
-        /// in-memory one: give it a durable one too (e.g. <c>WithSqlServerPoisonQueue</c>).
+        /// in-memory one: an inbox and its poison queue are a pair, so register a durable poison
+        /// queue of the same technology with <see cref="ConfigureInfrastructure"/> first.
         /// </remarks>
         /// <param name="inbox">Creates the inbox from the module's service provider.</param>
         /// <returns>The declaration, now durable.</returns>

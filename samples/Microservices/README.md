@@ -49,8 +49,7 @@ A module's declaration holds its durable infrastructure, the same in every proce
 polochon.Declare<CatalogModule>(m => m
     .WithAzureQueueInbox(inbox)
     .WithSqlServer<CatalogDbContext>(connectionString)
-    .WithSqlServerOutbox<CatalogDbContext>()
-    .WithSqlServerPoisonQueue<CatalogDbContext>());
+    .WithSqlServerOutbox<CatalogDbContext>());
 ```
 
 - **Facades.** A module declared but not hosted is a facade: the host's event bus delivers the events it handles to its inbox, and refuses its commands and queries. `Shop.EventBus` hosts no module at all: it only relays every module's outbox to every facade's inbox.

@@ -6,7 +6,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.9.0] - Unreleased
+## [0.9.0] - 2026-12-05
+
+Minor release, with breaking changes: modules are declared and hosted in `AddPolochon(p => ...)`, so a
+modular monolith can run over several processes, every host knowing every module; each queue gets its own
+dead-letter queue; inboxes are processed automatically or on request; and the event bus never drops a
+message it still owes a module (#39, #40). It also fixes inbox processing in hosts running several modules,
+and `WithSqlServer` in hosts swapping several modules to SQL Server. Read
+[Migrating from 0.8](#migrating-from-08): the SQL Server queues need a migration. Includes the unreleased
+0.8.1. Released by tagging `v0.9.0`.
 
 ### Added
 

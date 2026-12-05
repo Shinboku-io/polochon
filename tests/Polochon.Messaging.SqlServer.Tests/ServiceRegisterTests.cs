@@ -79,24 +79,6 @@ namespace Polochon.Messaging.SqlServer.Tests
             Assert.False(options.IncludePayloadInValidationErrors);
         }
 
-        /// <summary>
-        /// <c>WithSqlServerPoisonQueue</c> makes the module's error queue a <see cref="SqlServerPoisonQueue{TContext}"/>,
-        /// also resolved as its monitor.
-        /// </summary>
-        [Fact(DisplayName = "WithSqlServerPoisonQueue makes the module's error queue and its monitor the SQL Server error queue")]
-        public async Task WithSqlServerErrorQueueRegistersErrorQueueAndMonitor()
-        {
-            var services = new ServiceCollection();
-            services.AddLogging();
-            _ = services.AddPolochon(p => p.Host<OutboxTestModule>(h => h.WithSqlServerPoisonQueue<OutboxTestDbContext>()));
-            await using var provider = services.BuildServiceProvider();
-            var module = provider.GetServices<IModularModule>().OfType<OutboxTestModule>().Single();
-            await module.InitializeAsync();
-
-            var errorQueue = Assert.IsType<SqlServerPoisonQueue<OutboxTestDbContext>>(module.GetRequiredService<IPoisonQueue>());
-            Assert.Same(errorQueue, module.GetRequiredService<IPoisonQueueMonitor>());
-        }
-
         /// <summary>A module whose context does not map the outbox table fails at initialization, saying how to fix it.</summary>
         [Fact(DisplayName = "WithSqlServerOutbox on a context without the outbox table fails the module's initialization")]
         public async Task OutboxWithoutMappingFailsAtStartup()
@@ -111,21 +93,6 @@ namespace Polochon.Messaging.SqlServer.Tests
 
             Assert.Contains("AddPolochonOutbox()", exception.Message, StringComparison.Ordinal);
             Assert.Contains(nameof(UnmappedDbContext), exception.Message, StringComparison.Ordinal);
-        }
-
-        /// <summary>A module whose context does not map the error queue table fails at initialization, saying how to fix it.</summary>
-        [Fact(DisplayName = "WithSqlServerPoisonQueue on a context without the error table fails the module's initialization")]
-        public async Task ErrorQueueWithoutMappingFailsAtStartup()
-        {
-            var services = new ServiceCollection();
-            services.AddLogging();
-            _ = services.AddPolochon(p => p.Host<UnmappedModule>(h => h.WithSqlServerPoisonQueue<UnmappedDbContext>()));
-            await using var provider = services.BuildServiceProvider();
-            var module = provider.GetServices<IModularModule>().OfType<UnmappedModule>().Single();
-
-            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => module.InitializeAsync());
-
-            Assert.Contains("AddPolochonPoisonQueue()", exception.Message, StringComparison.Ordinal);
         }
 
         /// <summary>A module without any persistence for the context fails at initialization, saying what to register.</summary>

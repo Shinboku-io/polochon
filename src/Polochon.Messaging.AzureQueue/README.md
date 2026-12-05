@@ -65,6 +65,6 @@ builder.Services.AddPolochon(p => p
     .Declare<SalesModule>(m => m.WithAzureQueueInbox(salesInboxOptions)));
 ```
 
-To keep invalid messages in SQL Server instead, register `WithSqlServerPoisonQueue` (from `Polochon.Messaging.SqlServer`) after `WithAzureQueueInbox`.
+The inbox and its poison queue are a pair: both are Azure Storage Queues. (Before 0.9.1, `WithSqlServerPoisonQueue` could replace the poison queue; to drain the rows it wrote, see the `Polochon.Messaging.SqlServer` README.)
 
 See the [repository's README](https://github.com/Shinboku-io/polochon#readme) for the whole message lifecycle.

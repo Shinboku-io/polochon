@@ -17,9 +17,8 @@ namespace Polochon.Messaging.AzureQueue
         /// <summary>
         /// Gives a declared module an <see cref="AzureQueueInbox"/> and an <see cref="AzureQueuePoisonQueue"/>
         /// (the <see cref="PersistentInboxOptions.PoisonQueueName"/> queue), ending its declaration,
-        /// e.g. <c>p.Declare&lt;SalesModule&gt;(m => m.WithAzureQueueInbox(options))</c>. The inbox
-        /// dead-letters through the module's poison queue: register another one afterwards (e.g.
-        /// <c>WithSqlServerPoisonQueue</c>) to replace the Azure one.
+        /// e.g. <c>p.Declare&lt;SalesModule&gt;(m => m.WithAzureQueueInbox(options))</c>. The inbox and
+        /// its poison queue are a pair: the inbox dead-letters to the Azure poison queue.
         /// </summary>
         /// <param name="builder">The module's declaration, before its inbox is chosen.</param>
         /// <param name="options">Connects the module's inbox and poison queue to an Azure Storage Queue account.</param>
@@ -76,8 +75,7 @@ namespace Polochon.Messaging.AzureQueue
             _ = services.AddSingleton<IPoisonQueue>(sp => sp.GetRequiredService<AzureQueuePoisonQueue>());
         }
 
-        // The inbox dead-letters through whichever poison queue the module ends up with (e.g. a SQL
-        // Server one registered after this).
+        // The inbox dead-letters through the module's poison queue: the Azure one registered with it.
         private static IInbox CreateInbox(IServiceProvider services, PersistentInboxOptions options)
             => new AzureQueueInbox(
                 services.GetRequiredService<IQueueClientProxyFactory>(),

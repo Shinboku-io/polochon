@@ -60,7 +60,6 @@ builder.Services.AddPolochon(p => p
         .WithAzureQueueInbox(ordersInbox)                         // Polochon.Messaging.AzureQueue
         .WithSqlServer<OrdersDbContext>(connectionString)          // Polochon.Persistence.SqlServer
         .WithSqlServerOutbox<OrdersDbContext>()                    // Polochon.Messaging.SqlServer
-        .WithSqlServerPoisonQueue<OrdersDbContext>()
         .WithQueueAdministration<OperatorsOnlyPolicy>())           // let a dashboard manage its queues
     // Only the host running the module configures what applies where it runs.
     .Host<OrdersModule>(h => h
@@ -83,7 +82,7 @@ Integration events raised by an aggregate go to the module's outbox when its uni
 - **Administration:** `GetQueueStatisticsQuery`, `PeekQueueMessagesQuery`, `AbandonQueueMessageCommand`, `DeleteErrorMessageCommand`, `RequeueErrorMessageCommand` and `PurgeErrorQueueCommand` go through `IPolochonDispatcher` to the module they name. A module rejects them until `WithQueueAdministration<TPolicy>()` gives it the application's `IQueueAdministrationPolicy`.
 - **Inbox processing:** `WithAutoInboxProcessing()` processes a module's inbox until the process stops. Otherwise it is processed on request: `host.RunInboxDrainAsync()` is the whole program of a job that drains the inboxes once and returns an exit code; `DrainInboxesAsync()` and `DrainInboxAsync<TModule>()` drain from a running host.
 
-The default queues are in memory. Durable ones come from `Polochon.Messaging.SqlServer` (outbox and its error queue, poison queue) and `Polochon.Messaging.AzureQueue` (inbox and its poison queue).
+The default queues are in memory. Durable ones come in the same pairs, each pair in one technology: `Polochon.Messaging.SqlServer` (outbox and its error queue) and `Polochon.Messaging.AzureQueue` (inbox and its poison queue).
 
 ## Related packages
 
@@ -92,7 +91,7 @@ The default queues are in memory. Durable ones come from `Polochon.Messaging.Sql
 | `Polochon.Abstractions` | The contracts alone, for a module's domain and application layers |
 | `Polochon.Serilog` | Serilog logging, for the host or one module |
 | `Polochon.Persistence.SqlServer` | SQL Server as a module's EF Core provider |
-| `Polochon.Messaging.SqlServer` | A durable, transactional outbox and its error queue, and a poison queue, in SQL Server |
+| `Polochon.Messaging.SqlServer` | A durable, transactional outbox and its error queue in SQL Server |
 | `Polochon.Messaging.AzureQueue` | A durable inbox and its poison queue in Azure Storage Queues |
 | `Polochon.Validation.FluentValidation` | FluentValidation validators as message validators |
 | `Polochon.FeatureManagement.Azure` | Feature flags from Azure App Configuration |

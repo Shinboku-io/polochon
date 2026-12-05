@@ -5,7 +5,7 @@ using Shop.Orders.Domain;
 
 namespace Shop.Orders.Infrastructure
 {
-    /// <summary>The orders database, with its outbox and poison queue tables.</summary>
+    /// <summary>The orders database, with its outbox tables.</summary>
     internal sealed class OrdersDbContext : DbContext
     {
         public OrdersDbContext(DbContextOptions<OrdersDbContext> options)
@@ -30,9 +30,8 @@ namespace Shop.Orders.Infrastructure
             });
             _ = modelBuilder.Entity<Order>(order => order.HasKey(x => x.Identifier));
 
-            // Used when the module is declared with a SQL Server outbox and poison queue.
+            // Used when the module is declared with a SQL Server outbox.
             _ = modelBuilder.AddPolochonOutbox();
-            _ = modelBuilder.AddPolochonPoisonQueue();
         }
     }
 }

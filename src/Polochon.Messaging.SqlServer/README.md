@@ -1,6 +1,8 @@
 # Polochon.Messaging.SqlServer
 
-A durable, transactional outbox, with its error queue, and a durable poison queue for Polochon modules, stored in the module's own SQL Server database.
+A durable, transactional outbox, with its error queue, for Polochon modules, stored in the module's own SQL Server database. The outbox and its error queue are a pair: both are tables of the module's `DbContext`.
+
+This package has no inbox, so no poison queue either: a module's inbox and its poison queue come together, in one technology (e.g. `WithAzureQueueInbox` from `Polochon.Messaging.AzureQueue`).
 
 By default, a module's integration events go to an in-memory outbox once its transaction has committed. A crash or restart loses them, and so does a crash between the commit and the hand-over. With this package:
 
@@ -10,36 +12,34 @@ By default, a module's integration events go to an in-memory outbox once its tra
 
 ## Setup
 
-1. Map the tables in the module's `DbContext`, then add a migration:
+1. Map the outbox tables in the module's `DbContext`, then add a migration:
 
    ```csharp
    protected override void OnModelCreating(ModelBuilder modelBuilder)
    {
        modelBuilder.HasDefaultSchema("orders");
-       modelBuilder.AddPolochonOutbox();      // tables [orders].[OutboxMessages] and [orders].[OutboxErrors]
-       modelBuilder.AddPolochonPoisonQueue(); // table [orders].[PoisonMessages], optional
+       modelBuilder.AddPolochonOutbox(); // tables [orders].[OutboxMessages] and [orders].[OutboxErrors]
    }
    ```
 
-   Modules sharing a database must not share these tables: give each its own schema or table names. Both methods take an options callback naming the schema, tables, columns, indexes and primary keys, e.g. `AddPolochonOutbox(o => o.TableName = "Outbox")` (`SqlServerOutboxTables`) or `AddPolochonPoisonQueue(o => o.Schema = "messaging")` (`SqlServerPoisonQueueTable`).
+   Modules sharing a database must not share these tables: give each its own schema or table names. The options callback names the schema, tables, columns, indexes and primary keys, e.g. `AddPolochonOutbox(o => o.TableName = "Outbox")` (`SqlServerOutboxTables`).
 
-2. Register them on the module's declaration, after its durable inbox and persistence:
+2. Register the outbox on the module's declaration, after its durable inbox and persistence:
 
    ```csharp
    services.AddPolochon(p => p
        .Declare<OrdersModule>(m => m
            .WithAzureQueueInbox(ordersInboxOptions)
            .WithSqlServer<OrdersDbContext>(connectionString)
-           .WithSqlServerOutbox<OrdersDbContext>()
-           .WithSqlServerPoisonQueue<OrdersDbContext>())
+           .WithSqlServerOutbox<OrdersDbContext>())
        .Host<OrdersModule>());
    ```
 
-   `WithSqlServerPoisonQueue` replaces the module's poison queue: call it after the durable inbox (e.g. `WithAzureQueueInbox`, whose inbox comes with an Azure poison queue). A local module (hosted, not declared) takes the same calls on its host builder, `p.Host<OrdersModule>(h => h.WithSqlServer<OrdersDbContext>(connectionString).WithSqlServerOutbox<OrdersDbContext>())`. See the repository's README, "Declaring and hosting modules", for the full rules.
+   A local module (hosted, not declared) takes the same calls on its host builder, `p.Host<OrdersModule>(h => h.WithSqlServer<OrdersDbContext>(connectionString).WithSqlServerOutbox<OrdersDbContext>())`. See the repository's README, "Declaring and hosting modules", for the full rules.
 
 The module's `UnitOfWork<OrdersDbContext>` then checks each integration event and adds it to the context before `SaveChanges`. Nothing else changes in the module's code.
 
-When the module initializes, both registrations check that `OrdersDbContext` can be created and maps their table. A missing `AddPolochonOutbox()` or `AddPolochonPoisonQueue()`, or a missing `WithSqlServer`, fails the host's startup with a message saying how to fix it, instead of failing on the first message. The check builds the EF model only: it does not connect to the database, so it does not check that the migration was applied.
+When the module initializes, the outbox checks that `OrdersDbContext` can be created and maps its tables. A missing `AddPolochonOutbox()`, or a missing `WithSqlServer`, fails the host's startup with a message saying how to fix it, instead of failing on the first message. The check builds the EF model only: it does not connect to the database, so it does not check that the migration was applied.
 
 ## How it works
 
@@ -86,16 +86,15 @@ Positional records and records with `init` properties round-trip without any cha
 
 ## Monitoring
 
-The outbox, its error queue and the poison queue support every monitor capability. Resolve them from the module (`module.GetRequiredService<IOutboxMonitor>()`, its `ErrorQueue`, and `IPoisonQueueMonitor`):
+The outbox and its error queue support every monitor capability. Resolve them from the module (`module.GetRequiredService<IOutboxMonitor>()` and its `ErrorQueue`):
 
-- `CountAsync`: pending outbox messages, or error queue or poison queue rows;
+- `CountAsync`: pending outbox messages, or error queue rows;
 - `GetStatisticsAsync`: for the outbox, the pending count, the oldest pending message, how many are leased or waiting for a retry and the highest attempt, in one query covered by the claim index;
 - `PeekAsync(cursor, pageSize)`: messages in order, including those waiting for a retry, with their `VisibleAt`, `Attempt`, `LastError` and remaining `Destinations`;
 - `IOutboxMonitor.AbandonAsync(id, reason)`: moves the message to the outbox's error queue, with the modules it is still owed to, and marks it processed, in one transaction;
 - `IOutboxErrorQueueMonitor.RequeueAsync(id)`: puts the row back into the outbox, for the modules it was still owed to, and deletes it, in one transaction. A row whose type this process does not know, or whose content does not read back, stays;
-- `IPoisonQueueMonitor.RequeueAsync(id, inbox)`: rebuilds the row's integration event (with the poison queue's serializer options), writes it to the inbox, then deletes the row. A row whose type this process does not know, or whose content does not read back, stays;
-- `DeleteAsync(id)`, on both: deletes an error queue or poison queue row for good;
-- `PurgeAsync(failedBefore)`, on both: deletes the rows failed before a time, or all of them, in batches of 1,000.
+- `DeleteAsync(id)`: deletes an error queue row for good;
+- `PurgeAsync(failedBefore)`: deletes the rows failed before a time, or all of them, in batches of 1,000.
 
 ## Indexes
 
@@ -104,10 +103,31 @@ The outbox, its error queue and the poison queue support every monitor capabilit
 | `IX_{table}_Pending` on `Sequence`, filtered on pending rows, including `LockedUntil`, `Attempts`, `CreatedAt` | outbox | claiming rows, counting and the statistics |
 | `IX_{table}_Processed` on `ProcessedAt`, filtered on processed rows | outbox | cleanup |
 | `IX_{table}_MessageId`, unique, filtered on pending rows | outbox | abandoning a message by id |
-| `IX_{table}_Id`, unique | outbox error queue, poison queue | deleting and requeueing a row by id |
-| `IX_{table}_FailedAt` | outbox error queue, poison queue | purging by failure time |
+| `IX_{table}_Id`, unique | outbox error queue | deleting and requeueing a row by id |
+| `IX_{table}_FailedAt` | outbox error queue | purging by failure time |
 
-Every other read goes through the primary key (`Sequence`). The options' `IndexName` callback renames them. Upgrading from an earlier version adds or changes some of them, and adds the `OutboxErrors` table: add a migration. The poison queue's default table is now `PoisonMessages`: set its `TableName` to keep an existing one.
+Every other read goes through the primary key (`Sequence`). The options' `IndexName` callback renames them. Upgrading from an earlier version adds or changes some of them, and adds the `OutboxErrors` table: add a migration.
+
+## Poison queue rows from 0.9.0 and earlier
+
+Up to 0.9.0, `WithSqlServerPoisonQueue` put a module's poison queue in a SQL Server table (`PoisonMessages`, `ErrorMessages` before 0.9), next to an inbox of another technology. 0.9.1 removes it: an inbox and its poison queue are a pair, so the poison queue now comes with the inbox (an Azure Storage Queue for `WithAzureQueueInbox`). To drain the rows already in the table:
+
+1. Keep `AddPolochonPoisonQueue()` in the `DbContext` for now, so the table stays mapped.
+2. Read the rows with a `SqlServerPoisonQueue<TContext>` created directly, and requeue each into the module's inbox, or delete it:
+
+   ```csharp
+   var oldPoison = new SqlServerPoisonQueue<OrdersDbContext>(
+       module.GetRequiredService<IServiceScopeFactory>(),
+       loggerFactory.CreateLogger<SqlServerPoisonQueue<OrdersDbContext>>());
+   var inbox = module.GetRequiredService<IInbox>();
+   var page = await oldPoison.PeekAsync(cursor: null, pageSize: 100, cancellationToken);
+   foreach (var message in page.Messages)
+   {
+       _ = await oldPoison.RequeueAsync(message.Id, inbox, cancellationToken);   // or DeleteAsync
+   }
+   ```
+
+3. Once the table is empty, remove `AddPolochonPoisonQueue()` and add a migration that drops it.
 
 ## Limits
 
@@ -116,4 +136,4 @@ Every other read goes through the primary key (`Sequence`). The options' `IndexN
 - A message whose delivery keeps failing is retried until an operator abandons it from the monitor, or until the event bus's `MaxDeliveryAttempts` when set. Watch the outbox count and the retry logs.
 - An event type that was really removed is retried forever as an unknown type: abandon its rows from the monitor.
 - Only events committed through a `UnitOfWork` are transactional. `PublishMessageAsync` stores the event durably, but in a transaction of its own.
-- Neither the outbox's error queue nor the poison queue has automatic retention: delete, requeue or purge their rows from their monitors once handled.
+- The outbox's error queue has no automatic retention: delete, requeue or purge its rows from its monitor once handled.

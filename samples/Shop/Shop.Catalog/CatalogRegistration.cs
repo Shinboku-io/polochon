@@ -15,8 +15,8 @@ namespace Shop.Catalog
     {
         /// <summary>
         /// Declares the catalog and its durable infrastructure, as every host of a distributed
-        /// deployment does: an Azure Storage Queue inbox, and a SQL Server database holding its
-        /// items, outbox and poison queue.
+        /// deployment does: an Azure Storage Queue inbox and poison queue, and a SQL Server database holding its
+        /// items, outbox.
         /// </summary>
         /// <param name="polochon">The host's Polochon builder.</param>
         /// <param name="connectionString">The catalog's SQL Server database.</param>
@@ -26,8 +26,7 @@ namespace Shop.Catalog
             => polochon.Declare<CatalogModule>(m => m
                 .WithAzureQueueInbox(inbox)
                 .WithSqlServer<CatalogDbContext>(connectionString)
-                .WithSqlServerOutbox<CatalogDbContext>()
-                .WithSqlServerPoisonQueue<CatalogDbContext>());
+                .WithSqlServerOutbox<CatalogDbContext>());
 
         /// <summary>Runs the catalog in this process.</summary>
         /// <param name="polochon">The host's Polochon builder.</param>

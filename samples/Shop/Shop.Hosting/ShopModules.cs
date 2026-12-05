@@ -31,7 +31,7 @@ namespace Shop.Hosting
             {
                 QueueEndpoint = infrastructure.QueueEndpoint,
                 InboxQueueName = ShopQueues.InboxOf(module),
-                PoisonQueueName = $"{module}-poison",
+                PoisonQueueName = ShopQueues.PoisonOf(module),
             };
     }
 }

@@ -15,7 +15,7 @@ Open source .NET kernel for building modular monoliths: a CQRS mediator, isolate
 | `Polochon` | The core kernel: the `IPolochonDispatcher` mediator, `ModuleBase` (isolated per-module DI container), module registration (`AddPolochon(p => ...)`), the event bus and inbox processing, base logging, per-module telemetry (traces and metrics of every command and query), module feature flags (`WithFeatureManagement()`), and the EF Core `UnitOfWork<TContext>`/`GenericRepository<T, TIdentifier>` persistence layer. |
 | `Polochon.Abstractions` | Shared contracts with no implementation: the CQRS interfaces (`IQuery`, `ICommand`, handlers, ...), the module interfaces (`IModularModule` and the module builders), the messaging and queue-monitoring interfaces, and the domain-modeling base types (`Entity<TIdentifier>`, `ValueObject`, `IDomainEvent`/`IIntegrationEvent`). Reference this from a module's application/domain layer if it shouldn't depend on the kernel implementation. |
 | `Polochon.Messaging.AzureQueue` | A durable inbox (and poison queue) for a module, in Azure Storage Queues: what other processes deliver its events to. |
-| `Polochon.Messaging.SqlServer` | A durable, transactional outbox (and its error queue) for a module, in its own SQL Server database: integration events are saved with the module's changes and relayed at least once. Also a SQL Server poison queue. |
+| `Polochon.Messaging.SqlServer` | A durable, transactional outbox (and its error queue) for a module, in its own SQL Server database: integration events are saved with the module's changes and relayed at least once. |
 | `Polochon.Persistence.SqlServer` | Swaps a module's default EF Core provider for SQL Server. |
 | `Polochon.FeatureManagement.Azure` | Makes an Azure App Configuration store the source of the host's feature flags (endpoint, identity, labels, refresh, Key Vault) - host-level only, so none of that plumbing reaches modules. |
 | `Polochon.Telemetry.OpenTelemetry` | Exports the host's and every module's traces, metrics and logs through OpenTelemetry (OTLP, e.g. to the .NET Aspire dashboard or a collector, and console). |
@@ -134,13 +134,11 @@ public static PolochonBuilder AddShopModules(this PolochonBuilder p, ShopSetting
         .Declare<CatalogModule>(m => m
             .WithAzureQueueInbox(settings.CatalogInbox)
             .WithSqlServer<CatalogDbContext>(settings.CatalogDatabase)
-            .WithSqlServerOutbox<CatalogDbContext>()
-            .WithSqlServerPoisonQueue<CatalogDbContext>())
+            .WithSqlServerOutbox<CatalogDbContext>())
         .Declare<OrdersModule>(m => m
             .WithAzureQueueInbox(settings.OrdersInbox)
             .WithSqlServer<OrdersDbContext>(settings.OrdersDatabase)
-            .WithSqlServerOutbox<OrdersDbContext>()
-            .WithSqlServerPoisonQueue<OrdersDbContext>());
+            .WithSqlServerOutbox<OrdersDbContext>());
 
 // The catalog's host:
 builder.Services.AddPolochon(p => p
@@ -178,7 +176,7 @@ When `AddPolochon` runs:
 When the host starts, a module fails, naming itself, when:
 
 - it is declared and its host's callbacks replace a queue its declaration set: configure infrastructure in `Declare`, which every process applies;
-- it is declared and its inbox or its poison queue is the in-memory one. A custom durable inbox (`WithDurableInbox`) needs a durable poison queue too, e.g. `WithSqlServerPoisonQueue`;
+- it is declared and its inbox or its poison queue is the in-memory one. A custom durable inbox (`WithDurableInbox`) needs a durable poison queue of the same technology, registered with `ConfigureInfrastructure` before it;
 - its host runs `WithoutEventBus()` and its outbox is the in-memory one, which the process relaying it could not read;
 - two modules have the same name.
 
@@ -417,7 +415,7 @@ A module reacting to another module's event usually turns it into one of its own
 
 ### Message lifecycle: outbox, event bus, inbox
 
-Each queue comes with its own dead-letter queue, of the same durability: the **outbox** with its **outbox error queue**, the **inbox** with its **poison queue**. A message is never dropped silently: it leaves a queue only once delivered or handled, or when it goes to that queue's dead-letter queue.
+Each queue comes with its own dead-letter queue, of the same technology: the **outbox** with its **outbox error queue**, the **inbox** with its **poison queue**. A message is never dropped silently: it leaves a queue only once delivered or handled, or when it goes to that queue's dead-letter queue.
 
 1. **Commit.** Before saving, the unit of work checks every integration event it raised with the outbox (`IOutboxWriter.Validate`: an in-memory outbox accepts anything, a persistent one checks that the event is unchanged after a round trip through its serialization). If one is invalid, the commit throws an `InvalidIntegrationEventException` and nothing is saved: neither the event nor the changes that raised it. The error is logged and added to the current trace with the event's type and the JSON paths that change, never the values. To debug, `exception.IntegrationEvent` holds the event itself, and a persistent outbox can be configured to include the full payload.
 2. **Relay.** The event bus reads each outbox (`ReadPendingMessagesAsync`, which leases messages so concurrent readers skip them) and runs two checks for every other module:
@@ -649,8 +647,7 @@ public static PolochonBuilder DeclareOrders(this PolochonBuilder polochon, strin
     => polochon.Declare<OrdersModule>(m => m
         .WithAzureQueueInbox(inbox)
         .WithSqlServer<OrdersDbContext>(connectionString)
-        .WithSqlServerOutbox<OrdersDbContext>()
-        .WithSqlServerPoisonQueue<OrdersDbContext>());
+        .WithSqlServerOutbox<OrdersDbContext>());
 ```
 
 ### Durable outbox (SQL Server)
@@ -669,15 +666,13 @@ protected override void OnModelCreating(ModelBuilder modelBuilder)
 {
     modelBuilder.HasDefaultSchema("orders");
     modelBuilder.AddPolochonOutbox();       // the outbox and its error queue
-    modelBuilder.AddPolochonPoisonQueue();  // optional: a durable poison queue for the inbox
 }
 
 // In the module's declaration:
 p.Declare<OrdersModule>(m => m
     .WithAzureQueueInbox(ordersInbox)
     .WithSqlServer<OrdersDbContext>(connectionString)
-    .WithSqlServerOutbox<OrdersDbContext>()
-    .WithSqlServerPoisonQueue<OrdersDbContext>());
+    .WithSqlServerOutbox<OrdersDbContext>());
 ```
 
 `UnitOfWork<TContext>` then checks each integration event (it must come back unchanged after a JSON round trip) and saves it **in the same transaction** as the changes that raised it. The event bus relays it **at least once**:
@@ -688,7 +683,7 @@ p.Declare<OrdersModule>(m => m
 - a process reads a table it has not written to since its last read every `IdlePollInterval` (10 s by default): that bounds how long an event written by another process waits for an event bus host;
 - processed messages are deleted after `Retention` (default 1 day), during reads.
 
-Table, column, index and key names follow your database's conventions: `AddPolochonOutbox(o => ...)` and `AddPolochonPoisonQueue(o => ...)` take them, and an EF naming convention (e.g. snake_case) applies to the columns when none is given. Both queues check, when the module initializes, that their tables are mapped in the context: a missing `AddPolochonOutbox()`/`AddPolochonPoisonQueue()` fails the host's startup with how to fix it, not the first message. See the [package README](src/Polochon.Messaging.SqlServer/README.md) for every option.
+Table, column, index and key names follow your database's conventions: `AddPolochonOutbox(o => ...)` takes them, and an EF naming convention (e.g. snake_case) applies to the columns when none is given. The outbox checks, when the module initializes, that its tables are mapped in the context: a missing `AddPolochonOutbox()` fails the host's startup with how to fix it, not the first message. See the [package README](src/Polochon.Messaging.SqlServer/README.md) for every option.
 
 ## Repository layout
 

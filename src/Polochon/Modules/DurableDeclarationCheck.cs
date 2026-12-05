@@ -27,7 +27,7 @@ namespace Polochon.Modules
             if (moduleServices.GetRequiredService<IPoisonQueue>() is MemoryPoisonQueue)
             {
                 throw new InvalidOperationException(
-                    "it is declared with a durable inbox, but its poison queue is the in-memory one, so the messages it gives up on would be lost: give it a durable poison queue too (e.g. WithSqlServerPoisonQueue).");
+                    "it is declared with a durable inbox, but its poison queue is the in-memory one, so the messages it gives up on would be lost: give it a durable poison queue of the same technology as its inbox, registered with ConfigureInfrastructure before WithDurableInbox.");
             }
         }
     }

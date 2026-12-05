@@ -6,7 +6,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.9.0] - Unreleased
+## [0.9.1] - 2026-12-05
+
+Patch release, fixing a design error in 0.9.0: a module's inbox and its poison queue are a pair, like
+the outbox and its error queue, so a pair is always of one technology. In memory, both pairs; in SQL
+Server, the outbox pair; in Azure Storage Queues, the inbox pair. 0.9.0 let a SQL Server poison queue
+replace the Azure poison queue an inbox came with, which split the pair.
+
+### Removed (breaking)
+
+- `WithSqlServerPoisonQueue<TContext>()`, on module declarations and on host builders
+  (`Polochon.Messaging.SqlServer`). A module's poison queue now comes with its inbox: an Azure Storage
+  Queue (`PersistentInboxOptions.PoisonQueueName`) for `WithAzureQueueInbox`. A custom durable inbox
+  (`WithDurableInbox`) registers its poison queue, of the same technology, with
+  `ConfigureInfrastructure` before it.
+
+### Changed
+
+- `SqlServerPoisonQueue<TContext>`, `AddPolochonPoisonQueue` and `PoisonRecord` stay, only to drain the
+  rows an earlier version wrote; nothing registers them any more.
+- The samples keep each module's poison queue in Azure Storage Queues (`catalog-poison`,
+  `orders-poison`), created with its inbox.
+- The startup check rejecting an in-memory poison queue on a declared module now says to register one
+  of the same technology as the inbox.
+
+### Migrating from 0.9.0
+
+If a module used `WithSqlServerPoisonQueue`:
+
+1. Remove the call. The module's poison queue becomes the Azure one named by
+   `PersistentInboxOptions.PoisonQueueName` (default `error-queue`): create that queue, since
+   Polochon never creates queues.
+2. Drain the SQL Server table (`PoisonMessages`): keep `AddPolochonPoisonQueue()` mapped, create a
+   `SqlServerPoisonQueue<TContext>` directly, and requeue each row into the module's inbox
+   (`RequeueAsync(id, inbox)`) or delete it. See the `Polochon.Messaging.SqlServer` README, "Poison
+   queue rows from 0.9.0 and earlier".
+3. Once the table is empty, remove `AddPolochonPoisonQueue()` and add a migration that drops it.
+
+Upgrading from 0.8 straight to 0.9.1: follow [Migrating from 0.8](#migrating-from-08), except that
+`WithSqlServerErrorQueue` has no replacement. Map its table with
+`AddPolochonPoisonQueue(o => o.TableName = "ErrorMessages")`, which needs no schema change, and drain it
+as above.
+
+## [0.9.0] - 2026-12-05
+
+Minor release, with breaking changes: modules are declared and hosted in `AddPolochon(p => ...)`, so a
+modular monolith can run over several processes, every host knowing every module; each queue gets its own
+dead-letter queue; inboxes are processed automatically or on request; and the event bus never drops a
+message it still owes a module (#39, #40). It also fixes inbox processing in hosts running several modules,
+and `WithSqlServer` in hosts swapping several modules to SQL Server. Read
+[Migrating from 0.8](#migrating-from-08): the SQL Server queues need a migration. Includes the unreleased
+0.8.1. Released by tagging `v0.9.0`.
 
 ### Added
 

@@ -5,7 +5,7 @@ using Shop.Catalog.Domain;
 
 namespace Shop.Catalog.Infrastructure
 {
-    /// <summary>The catalog's database, with its outbox and poison queue tables.</summary>
+    /// <summary>The catalog's database, with its outbox tables.</summary>
     internal sealed class CatalogDbContext : DbContext
     {
         public CatalogDbContext(DbContextOptions<CatalogDbContext> options)
@@ -27,9 +27,8 @@ namespace Shop.Catalog.Infrastructure
                 _ = item.Property(x => x.Name).HasMaxLength(200);
             });
 
-            // Used when the module is declared with a SQL Server outbox and poison queue.
+            // Used when the module is declared with a SQL Server outbox.
             _ = modelBuilder.AddPolochonOutbox();
-            _ = modelBuilder.AddPolochonPoisonQueue();
         }
     }
 }

@@ -140,6 +140,11 @@ namespace Polochon.Messaging.SqlServer
         /// until deleted, requeued or purged from its monitor, with an index by failure time for
         /// purges. Add a migration after calling it.
         /// </summary>
+        /// <remarks>
+        /// Since 0.9.1 nothing registers a SQL Server poison queue on its own: keep the mapping until
+        /// the rows an earlier version wrote are drained (see <see cref="SqlServerPoisonQueue{TContext}"/>),
+        /// then remove it and add a migration that drops the table.
+        /// </remarks>
         /// <param name="modelBuilder">The model builder of the module's <c>DbContext</c>.</param>
         /// <param name="configure">Names the table, columns, indexes and key; <c>null</c> for the defaults. Modules sharing a database must not share a poison table.</param>
         /// <returns>The same model builder.</returns>

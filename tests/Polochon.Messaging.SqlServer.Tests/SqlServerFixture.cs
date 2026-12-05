@@ -2,7 +2,6 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
-using Polochon.Abstractions.Messaging;
 using Polochon.Mediation;
 using Xunit;
 
@@ -26,6 +25,9 @@ namespace Polochon.Messaging.SqlServer.Tests
 
         /// <summary>The outbox table, quoted.</summary>
         public const string Table = $"[{OutboxTestDbContext.Schema}].[{ModelBuilderExtensions.DefaultTableName}]";
+
+        /// <summary>The outbox error queue table, schema-qualified and quoted.</summary>
+        public const string ErrorTable = $"[{OutboxTestDbContext.Schema}].[{ModelBuilderExtensions.DefaultOutboxErrorTableName}]";
 
         private readonly string? serverConnectionString = Environment.GetEnvironmentVariable(ConnectionStringVariable);
         private readonly bool required = string.Equals(Environment.GetEnvironmentVariable(RequiredVariable), "true", StringComparison.OrdinalIgnoreCase);
@@ -54,11 +56,10 @@ namespace Polochon.Messaging.SqlServer.Tests
         }
 
         /// <summary>Creates an outbox over the test database.</summary>
-        public SqlServerOutbox<OutboxTestDbContext> CreateOutbox(SqlServerOutboxOptions options, IErrorQueue errorQueue, TimeProvider? timeProvider = null)
+        public SqlServerOutbox<OutboxTestDbContext> CreateOutbox(SqlServerOutboxOptions options, TimeProvider? timeProvider = null)
             => new(
                 Services.GetRequiredService<IServiceScopeFactory>(),
                 options,
-                errorQueue,
                 NullLogger<SqlServerOutbox<OutboxTestDbContext>>.Instance,
                 timeProvider);
 
@@ -67,6 +68,13 @@ namespace Polochon.Messaging.SqlServer.Tests
         {
             await using var context = await CreateContextAsync();
             return await context.Database.ExecuteSqlRawAsync(sql);
+        }
+
+        /// <summary>Reads every outbox error queue row, in sequence order, untracked.</summary>
+        public async Task<List<OutboxErrorRecord>> ReadErrorRowsAsync()
+        {
+            await using var context = await CreateContextAsync();
+            return await context.Set<OutboxErrorRecord>().AsNoTracking().OrderBy(x => x.Sequence).ToListAsync();
         }
 
         /// <summary>Creates a context over the test database.</summary>

@@ -1,4 +1,23 @@
 <Solution>
+  <Folder Name="/samples/" />
+  <Folder Name="/samples/Shop/">
+    <Project Path="samples/Shop/Shop.Contracts/Shop.Contracts.csproj" />
+    <Project Path="samples/Shop/Shop.Catalog/Shop.Catalog.csproj" />
+    <Project Path="samples/Shop/Shop.Orders/Shop.Orders.csproj" />
+    <Project Path="samples/Shop/Shop.Endpoints/Shop.Endpoints.csproj" />
+    <Project Path="samples/Shop/Shop.Hosting/Shop.Hosting.csproj" />
+  </Folder>
+  <Folder Name="/samples/Monolith/">
+    <Project Path="samples/Monolith/Shop.Monolith/Shop.Monolith.csproj" />
+  </Folder>
+  <Folder Name="/samples/Microservices/">
+    <Project Path="samples/Microservices/Shop.Catalog.Api/Shop.Catalog.Api.csproj" />
+    <Project Path="samples/Microservices/Shop.Orders.Api/Shop.Orders.Api.csproj" />
+    <Project Path="samples/Microservices/Shop.EventBus/Shop.EventBus.csproj" />
+  </Folder>
+  <Folder Name="/samples/ConsoleDrain/">
+    <Project Path="samples/ConsoleDrain/Shop.Orders.Drain/Shop.Orders.Drain.csproj" />
+  </Folder>
   <Project Path="src/Polochon.Abstractions/Polochon.Abstractions.csproj" Id="7a93c7cb-f2c8-44c5-bbdd-1cb422b438c0" />
   <Project Path="src/Polochon/Polochon.csproj" Id="5f4bf216-8095-4923-926a-8e1218a96e31" />
   <Project Path="src/Polochon.Serilog/Polochon.Serilog.csproj" Id="9d3a2f4e-6c1b-4a8e-9f2d-1e5b7c8a4d2f" />

@@ -6,15 +6,190 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.8.1] - Unreleased
-
-Patch release, no API change: every package now ships a README on NuGet. Released by tagging `v0.8.1`.
+## [0.9.0] - Unreleased
 
 ### Added
 
+- `EventBusOptions.UnreachableDestinationRetryDelay` (default 5 minutes): how long a message waits when a
+  module it is still to be delivered to is not reachable from the relaying process.
 - A package README for `Polochon`, `Polochon.Abstractions`, `Polochon.Persistence.SqlServer`,
   `Polochon.Messaging.AzureQueue`, `Polochon.Validation.FluentValidation` and `Polochon.Serilog`, which
-  NuGet reported as missing ("Readme missing"). Every package now includes one.
+  NuGet reported as missing ("Readme missing"). Every package now includes one. Planned as 0.8.1, never
+  released on its own.
+- `EventBusOptions.MaxDeliveryAttempts` (default unlimited): past that many attempts, a message some modules
+  still did not get moves to the outbox's error queue with those modules, instead of being retried
+  again. An operator can requeue it from there, for them only.
+- **Inboxes processed on request.** `IServiceProvider.DrainInboxesAsync()` drains every module this host
+  runs whose inbox is not processed automatically, then relays once. `IHost.RunInboxDrainAsync()` is the
+  whole program of a job: it starts the host, drains, relays, stops the host, and returns the exit code
+  (`0` every message handled, `1` a message failed or a queue could not be used, `2` it could not run).
+  At startup, the host logs each module whose inbox is not processed automatically.
+- **Samples** (`samples/`): one shop deployed as a monolith, as microservices with an event bus host of
+  facades (SQL Server and Azure Storage Queues), and with an inbox drain job.
+
+### Changed (breaking)
+
+- `WithInboxProcessing` becomes `WithAutoInboxProcessing` (both overloads), on `Host<T>` only, and can be
+  called once per module. `DrainInboxAsync<T>()` refuses a module whose inbox is processed automatically,
+  or that the host does not register, and relays only when the host runs the event bus.
+- **Modules are registered in `AddPolochon(p => ...)`, by declaring and hosting them.**
+  `services.AddModule<T>()`, `services.AddInboxFacade<T>()` and `IModularModuleBuilder<T>` are removed.
+  - `p.Declare<T>(m => ...)` describes a module and its durable infrastructure, ending with its durable
+    inbox (`m.WithAzureQueueInbox(options)` or `m.WithDurableInbox(...)`). Every process that knows the
+    module applies it. `p.Host<T>(h => ...)` runs the module in this process, with what applies only
+    there (`WithAutoInboxProcessing`, `WithOptions`, `WithFeatureManagement`, `ConfigureModule`).
+  - Declared and hosted, a module runs with its declaration; declared only, it is a **facade** (the old
+    inbox facade): events go to its inbox, its commands and queries are refused. Hosted only, it is a
+    **local** module, configured on its host builder alone. Every host must know every module: write
+    the declarations once, in an extension method on `PolochonBuilder` that each host calls.
+  - `p.WithoutEventBus()` (`PolochonOptions.EnableEventBus`) leaves the event bus out of the process.
+  - `AddPolochon` is called once per host. `Declare<T>` or `Host<T>` twice for the same module throws.
+  - The builders lose their module type parameter: `WithSqlServerOutbox<TContext>()`,
+    `WithSqlServerPoisonQueue<TContext>()`, `WithSqlServer<TContext>(...)` and
+    `WithQueueAdministration<TPolicy>()` take only their own. Their callbacks receive the module as
+    `IModularModule`. `ModuleBase.IsInboxFacade` becomes `IsFacade`.
+  - Extension packages build on `IModuleBuilder<TSelf>.Configure`, or on
+    `IDurableModuleDeclaration.ConfigureInfrastructure` and `IHostedModuleBuilder.ConfigureModule`.
+- **How modules are declared and hosted is checked.** `AddPolochon` rejects a local module in a host
+  without the event bus or with facades: other processes would not know it. At startup, a module fails
+  when:
+  - it is declared and its host's callbacks replace a queue its declaration set (configure
+    infrastructure in `Declare<T>`, which every process applies);
+  - it is declared and its inbox or its poison queue is the in-memory one. A custom durable inbox
+    (`WithDurableInbox`) now needs a durable poison queue too, e.g. `WithSqlServerPoisonQueue`. This
+    replaces the facade-only check of 0.8.0;
+  - its host runs without the event bus and its outbox is the in-memory one, which the process relaying
+    it could not read.
+- **Each queue has its own dead-letter queue** (#40). The module's single error queue is split in two
+  pairs of the same durability: the **outbox and its error queue** (messages it could not relay), and
+  the **inbox and its poison queue** (messages the module could not handle).
+  - `IErrorQueue`/`IErrorQueueMonitor` become `IPoisonQueue`/`IPoisonQueueMonitor`, and
+    `MemoryErrorQueue`, `SqlServerErrorQueue`, `AzureQueueErrorQueue` and `ErrorRecord` become
+    `MemoryPoisonQueue`, `SqlServerPoisonQueue`, `AzureQueuePoisonQueue` and `PoisonRecord`.
+  - New `IDeadLetterQueueMonitor` (delete, purge), the base of `IPoisonQueueMonitor` and of the new
+    `IOutboxErrorQueueMonitor`, reached through `IOutboxMonitor.ErrorQueue`. An outbox comes with its
+    error queue: `MemoryOutbox` keeps one in memory, `SqlServerOutbox` a table of the same `DbContext`.
+  - `IOutboxMonitor.AbandonAsync` returns an `AbandonOutcome` (`Abandoned`, `NotFound`, `Leased`) and
+    moves the message to the outbox's error queue with its remaining destinations. A message the event
+    bus is relaying (leased) is left alone.
+  - `IOutboxReader` gains `DeadLetterAsync`, which custom outboxes must implement.
+  - Administration: `ModuleQueue` is now `Outbox`, `OutboxErrors`, `Inbox`, `PoisonQueue`;
+    `ModuleQueueStatistics` reports the four queues; `DeleteErrorMessageCommand`,
+    `RequeueErrorMessageCommand` and `PurgeErrorQueueCommand` take the dead-letter `Queue` they act on;
+    a new failure code `QueueAdministrationCodes.MessageLeased` (-15).
+  - `SqlServerOutbox` no longer takes an error queue: its constructor drops that parameter.
+  - Azure: `PersistentInboxOptions.ErrorQueueName` becomes `PoisonQueueName`. Its default stays
+    `error-queue`, so existing queues are kept.
+- **SQL Server tables follow the database's naming conventions.** `AddPolochonOutbox` and
+  `AddPolochonPoisonQueue` take an options callback (`SqlServerOutboxTables`, `SqlServerPoisonQueueTable`)
+  for the schema, table, column, index and primary key names; their `(schema, tableName)` parameters
+  are gone. Columns are no longer pinned to their property names: a model naming convention (e.g.
+  `EFCore.NamingConventions`) now applies to them, and the queues' raw SQL reads every name from the
+  model. `AddPolochonOutbox` also maps the outbox error queue table (`OutboxErrors`, `OutboxErrorRecord`).
+  `AddPolochonErrorQueue` becomes `AddPolochonPoisonQueue`, whose default table is now `PoisonMessages`,
+  and `WithSqlServerErrorQueue` becomes `WithSqlServerPoisonQueue`. **Add a migration.**
+
+### Fixed
+
+- **The event bus no longer completes a message it still owes to a module** (#39). A retried outbox
+  message whose remaining destination is not registered in the relaying process, or does not handle the
+  event there, was completed without being delivered, and nothing was logged. With a durable outbox
+  relayed by several processes, that silently lost the event for that module. The destination is now
+  kept: the message is retried for it after `UnreachableDestinationRetryDelay`, and an error is logged.
+  Every process running the event bus must register every module, at least as a facade, and be
+  deployed first. **Behavior change:** a destination that was removed for good is retried until an
+  administrator abandons the message.
+- **A requeued outbox message no longer goes to the wrong queue and gets lost** (#40). Requeueing a
+  message abandoned from an outbox wrote it to the inbox of the module that published it, which has no
+  handler for it, so it was consumed and deleted. It now goes back to its outbox, for the modules it was
+  still owed to, so the event bus delivers it again. With SQL Server, the message moves between the
+  outbox and its error queue in one transaction, and two concurrent requeues put it back once; a
+  poison message requeued concurrently is also written to the inbox once.
+- Abandoning an outbox message no longer ignores the lease: a message the event bus is relaying, some
+  destinations of which may already have it, is left alone (`AbandonOutcome.Leased`).
+- **Every module processed automatically now gets its inbox processor.** With several modules given
+  inbox processing in one host, only the first one's inbox was processed: the others' processors were
+  silently dropped (`AddHostedService` keeps one registration per type), and their inboxes filled up.
+- **`WithSqlServer` replaces a module's default provider entirely.** Since EF Core 9 the default
+  configuration (e.g. `UseInMemoryDatabase` in `ConfigureAdditionalServices`) was still applied on top of
+  SQL Server, and two modules swapped to SQL Server in one process failed with "A call was made to
+  'ConfigureWarnings' that changed an option that must be constant".
+
+### Migrating from 0.8
+
+**1. Registration.** Describe every module in one `AddPolochon` call. Every host declares every module (write
+the declarations once, in an extension method on `PolochonBuilder`), then hosts the ones it runs:
+
+```csharp
+// 0.8
+services.AddPolochon();
+services.AddModule<SalesModule>()
+    .WithAzureQueueInbox(salesInbox)
+    .WithSqlServer<SalesModule, SalesDbContext>(connectionString)
+    .WithSqlServerOutbox<SalesModule, SalesDbContext>()
+    .WithSqlServerErrorQueue<SalesModule, SalesDbContext>()
+    .WithInboxProcessing();
+services.AddInboxFacade<BillingModule>().WithAzureQueueInbox(billingInbox);
+
+// 0.9
+services.AddPolochon(p => p
+    .Declare<SalesModule>(m => m
+        .WithAzureQueueInbox(salesInbox)
+        .WithSqlServer<SalesDbContext>(connectionString)
+        .WithSqlServerOutbox<SalesDbContext>()
+        .WithSqlServerPoisonQueue<SalesDbContext>())
+    .Declare<BillingModule>(m => m.WithAzureQueueInbox(billingInbox))   // a facade here
+    .Host<SalesModule>(h => h.WithAutoInboxProcessing()));
+```
+
+A module hosted with in-memory queues and no other process (a monolith) needs no declaration:
+`p.Host<SalesModule>(...)`. Then:
+
+| 0.8 | 0.9 |
+|---|---|
+| `AddModule<T>()`, `AddInboxFacade<T>()`, `IModularModuleBuilder<T>` | `p.Host<T>(h => ...)`, `p.Declare<T>(m => ...)`, the module builders |
+| `WithInboxProcessing(...)` | `WithAutoInboxProcessing(...)`, on `Host<T>` only |
+| `WithSqlServer<TModule, TContext>`, `WithSqlServerOutbox<TModule, TContext>`, `WithQueueAdministration<TModule, TPolicy>` | the same with their own type argument only |
+| `WithSqlServerErrorQueue<TModule, TContext>`, `AddPolochonErrorQueue(schema, table)` | `WithSqlServerPoisonQueue<TContext>`, `AddPolochonPoisonQueue(o => ...)` |
+| `AddPolochonOutbox(schema, table)` | `AddPolochonOutbox(o => { o.Schema = ...; o.TableName = ...; })` |
+| `IErrorQueue`, `IErrorQueueMonitor` | `IPoisonQueue`, `IPoisonQueueMonitor`; for the outbox, `IOutboxMonitor.ErrorQueue` |
+| `ModuleQueue.ErrorQueue`; `DeleteErrorMessageCommand(module, id)` and the other dead-letter commands | `ModuleQueue.OutboxErrors` or `ModuleQueue.PoisonQueue`, passed to those commands |
+| `ConfigureModule((services, module, host) => ...)` with a typed module | the same on `Host<T>`, with `module` as `IModularModule` |
+| `ModuleBase.IsInboxFacade` | `ModuleBase.IsFacade` |
+| Azure `PersistentInboxOptions.ErrorQueueName` | `PoisonQueueName` (same default, `error-queue`): rename the configuration key |
+
+A declared module with a custom durable inbox (`WithDurableInbox`) also needs a durable poison queue. Deploy the
+hosts running the event bus first, so they know every module before anyone writes to it.
+
+**2. SQL Server schema.** Add a migration for every `DbContext` mapping Polochon's tables:
+
+- `AddPolochonOutbox()` now also maps the outbox's error queue, a new `OutboxErrors` table. The outbox table
+  itself is unchanged.
+- The poison queue (0.8's error queue) has the same columns, under a new default name, `PoisonMessages`. Either
+  keep the existing table, `AddPolochonPoisonQueue(o => o.TableName = "ErrorMessages")`, which needs no schema
+  change; or adopt the new name. **Check the generated migration**: since the mapped type changed (`ErrorRecord`
+  became `PoisonRecord`), EF Core may drop `ErrorMessages` and create `PoisonMessages` instead of renaming it,
+  losing its rows. Move them in the migration, after creating `PoisonMessages` and before dropping
+  `ErrorMessages` (`[schema]` being the context's schema):
+
+  ```csharp
+  migrationBuilder.Sql("""
+      INSERT INTO [schema].[PoisonMessages] ([Id], [MessageType], [Content], [Error], [Source], [SourceMessageId], [Attempt], [FailedAt])
+      SELECT [Id], [MessageType], [Content], [Error], [Source], [SourceMessageId], [Attempt], [FailedAt]
+      FROM [schema].[ErrorMessages];
+      """);
+  ```
+
+- 0.8's single error queue also held messages abandoned from the outbox. They move to the poison queue with the
+  others, but requeueing one there sends it to its own module's inbox, as 0.8 did (#40). Find them, and
+  republish the events that still need delivering rather than requeueing them:
+
+  ```sql
+  SELECT * FROM [schema].[PoisonMessages] WHERE [Error] LIKE '%Abandoned from the outbox monitor:%';
+  ```
+
+**3. Azure Storage Queues.** Rename `ErrorQueueName` to `PoisonQueueName` in configuration. The queues
+themselves are unchanged: Polochon never creates them, so keep provisioning them with your infrastructure.
 
 ## [0.8.0] - 2026-12-04
 

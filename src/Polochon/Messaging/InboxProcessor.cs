@@ -16,14 +16,14 @@ namespace Polochon.Messaging
     /// <remarks>
     /// Unlike <see cref="EventBus"/> - which must run unconditionally for every module hosted in
     /// this process, since it is the only thing draining a module's outbox - this is opt-in, one
-    /// instance per module (see <c>WithInboxProcessing</c> on <c>IModularModuleBuilder</c>).
+    /// instance per module (see <c>WithAutoInboxProcessing</c> on <c>IHostedModuleBuilder</c>).
     /// A distributed deployment only ever hosts (and so should only ever consume the inbox of) the
     /// module(s) it actually runs; a process with no local consumer for a module simply never
     /// activates one.
     /// </remarks>
     public sealed class InboxProcessor : BackgroundService
     {
-        /// <summary>The read frequency used when <c>WithInboxProcessing</c> is not given an explicit clock.</summary>
+        /// <summary>The read frequency used when <c>WithAutoInboxProcessing</c> is not given an explicit clock.</summary>
         public static readonly TimeSpan DefaultClock = TimeSpan.FromSeconds(1);
 
         private readonly ModuleBase module;

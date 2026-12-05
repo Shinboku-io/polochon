@@ -33,9 +33,10 @@ namespace Polochon.Messaging.SqlServer
     /// </para>
     /// <para>
     /// <b>Never dropped.</b> A row is only marked processed once delivered, abandoned from the
-    /// monitor, or found unreadable (invalid JSON, or a type that is not an integration event), the
-    /// last two after it is written to the module's <see cref="IErrorQueue"/>. A row whose type this
-    /// process does not know - e.g. written by a newer version - waits
+    /// monitor or by the event bus, or found unreadable (invalid JSON, or a type that is not an
+    /// integration event), the last three in the same transaction as it is written to the outbox's
+    /// own error queue table (see <see cref="ErrorQueue"/>), from which it can be requeued. A row
+    /// whose type this process does not know - e.g. written by a newer version - waits
     /// <see cref="SqlServerOutboxOptions.UnknownTypeRetryDelay"/> and is read again.
     /// </para>
     /// <para>
@@ -51,7 +52,7 @@ namespace Polochon.Messaging.SqlServer
     {
         private readonly IServiceScopeFactory scopeFactory;
         private readonly SqlServerOutboxOptions options;
-        private readonly IErrorQueue errorQueue;
+        private readonly SqlServerOutboxErrorQueue<TContext> errorQueue;
         private readonly ILogger<SqlServerOutbox<TContext>> logger;
         private readonly TimeProvider timeProvider;
         private readonly JsonSerializerOptions serializerOptions;
@@ -68,7 +69,6 @@ namespace Polochon.Messaging.SqlServer
         /// </summary>
         /// <param name="scopeFactory">Creates the DI scope each database operation resolves its <see cref="IDbContextFactory{TContext}"/> from.</param>
         /// <param name="options">Leases, retention, delays and read frequency.</param>
-        /// <param name="errorQueue">Where a row that cannot be read back, or abandoned from the monitor, is written.</param>
         /// <param name="logger">Logger, resolved through the standard Microsoft.Extensions.Logging pipeline.</param>
         /// <param name="timeProvider">Clock used to pace reads and cleanups in this process; leases use the database clock. Defaults to <see cref="TimeProvider.System"/>.</param>
         /// <exception cref="ArgumentNullException">A required argument is <c>null</c>.</exception>
@@ -76,23 +76,24 @@ namespace Polochon.Messaging.SqlServer
         public SqlServerOutbox(
             IServiceScopeFactory scopeFactory,
             SqlServerOutboxOptions options,
-            IErrorQueue errorQueue,
             ILogger<SqlServerOutbox<TContext>> logger,
             TimeProvider? timeProvider = null)
         {
             ArgumentNullException.ThrowIfNull(scopeFactory);
             ArgumentNullException.ThrowIfNull(options);
-            ArgumentNullException.ThrowIfNull(errorQueue);
             ArgumentNullException.ThrowIfNull(logger);
             options.Validate();
 
             this.scopeFactory = scopeFactory;
             this.options = options;
-            this.errorQueue = errorQueue;
             this.logger = logger;
             this.timeProvider = timeProvider ?? TimeProvider.System;
             serializerOptions = options.SerializerOptions ?? new JsonSerializerOptions(JsonSerializerDefaults.General);
+            errorQueue = new SqlServerOutboxErrorQueue<TContext>(scopeFactory, serializerOptions, logger, NotifyCommitted);
         }
+
+        /// <inheritdoc/>
+        public IOutboxErrorQueueMonitor ErrorQueue => errorQueue;
 
         /// <inheritdoc/>
         public QueueMonitorCapabilities Capabilities => QueueMonitorCapabilities.All;
@@ -268,11 +269,7 @@ namespace Polochon.Messaging.SqlServer
             ArgumentOutOfRangeException.ThrowIfLessThan(delay, TimeSpan.Zero);
             ArgumentNullException.ThrowIfNull(remainingDestinations);
 
-            var destinations = JsonSerializer.Serialize(remainingDestinations);
-            if (destinations.Length > ModelBuilderExtensions.MaxDestinationsLength)
-            {
-                throw new InvalidOperationException($"The remaining destinations of outbox message '{leased.MessageId}' do not fit the {ModelBuilderExtensions.MaxDestinationsLength} characters the outbox can store.");
-            }
+            var destinations = SerializeDestinations(leased.MessageId, remainingDestinations);
 
             logger.LogInformation(
                 "Outbox message {MessageId} ({MessageType}) retried in {RetryDelay} for {Destinations} (attempt {Attempt})",
@@ -349,52 +346,67 @@ namespace Polochon.Messaging.SqlServer
 
         /// <inheritdoc/>
         /// <remarks>
-        /// The message is written to the error queue - as an integration event, or as an
-        /// unreadable message when it cannot be read back - then its row is marked processed with
-        /// the reason, and deleted with the other processed rows after <see cref="SqlServerOutboxOptions.Retention"/>.
+        /// In one transaction, the row is marked processed with the reason - unless the event bus
+        /// holds a live lease on it (<see cref="AbandonOutcome.Leased"/>) - and copied to the error
+        /// queue table as it is stored, with its remaining destinations. The processed row is
+        /// deleted with the others after <see cref="SqlServerOutboxOptions.Retention"/>.
         /// </remarks>
-        public async ValueTask<bool> AbandonAsync(string messageId, string reason, CancellationToken cancellationToken)
+        public async ValueTask<AbandonOutcome> AbandonAsync(string messageId, string reason, CancellationToken cancellationToken)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
             ArgumentException.ThrowIfNullOrWhiteSpace(reason);
 
             if (!Guid.TryParse(messageId, out var id))
             {
-                return false;
-            }
-
-            await using var scope = scopeFactory.CreateAsyncScope();
-            await using var context = await CreateContextAsync(scope, cancellationToken);
-
-            var row = await context.Set<OutboxRecord>().AsNoTracking()
-                .SingleOrDefaultAsync(x => x.MessageId == id && x.ProcessedAt == null, cancellationToken);
-            if (row is null)
-            {
-                return false;
+                return AbandonOutcome.NotFound;
             }
 
             var abandoned = new InvalidOperationException($"Abandoned from the outbox monitor: {reason}");
-            var message = TryDeserialize(row.MessageType, row.Payload);
+            return await InTransactionAsync(
+                async (context, token) =>
+                {
+                    var rows = await context.Database.SqlQueryRaw<SettledRow>(
+                        OutboxSql.For(context).Abandon,
+                        new SqlParameter("@messageId", SqlDbType.UniqueIdentifier) { Value = id },
+                        ErrorParameter(Describe(abandoned))).ToListAsync(token);
+                    if (rows.Count == 0)
+                    {
+                        // Still pending means a reader holds its lease: some destinations may already have it.
+                        return await context.Set<OutboxRecord>().AnyAsync(x => x.MessageId == id && x.ProcessedAt == null, token)
+                            ? AbandonOutcome.Leased
+                            : AbandonOutcome.NotFound;
+                    }
 
-            // Written to the error queue first: if that fails, the row stays pending.
-            if (message is not null)
-            {
-                await errorQueue.PublishFailedMessageAsync(message, abandoned, cancellationToken);
-            }
-            else
-            {
-                await errorQueue.PublishUnreadableMessageAsync(Unreadable(context, row.MessageId, row.MessageType, row.Payload, row.Attempts), abandoned, cancellationToken);
-            }
-
-            var affected = await context.Database.ExecuteSqlRawAsync(
-                OutboxSql.For(context).Abandon,
-                [
-                    new SqlParameter("@messageId", SqlDbType.UniqueIdentifier) { Value = id },
-                    ErrorParameter(Describe(abandoned)),
-                ],
+                    _ = context.Set<OutboxErrorRecord>().Add(ErrorRow(rows[0], rows[0].Destinations, abandoned));
+                    _ = await context.SaveChangesAsync(token);
+                    return AbandonOutcome.Abandoned;
+                },
                 cancellationToken);
+        }
 
-            return affected > 0;
+        /// <inheritdoc/>
+        /// <remarks>
+        /// In one transaction, the row is marked processed with the reason - while the lease is still
+        /// held - and copied to the error queue table with <paramref name="remainingDestinations"/>.
+        /// </remarks>
+        /// <exception cref="ArgumentException"><paramref name="message"/> was not read from this outbox.</exception>
+        /// <exception cref="InvalidOperationException">The destinations do not fit the table.</exception>
+        public async ValueTask DeadLetterAsync(OutboxMessage message, IReadOnlyCollection<string> remainingDestinations, Exception reason, CancellationToken cancellationToken)
+        {
+            var leased = Own(message);
+            ArgumentNullException.ThrowIfNull(remainingDestinations);
+            ArgumentNullException.ThrowIfNull(reason);
+            var destinations = SerializeDestinations(leased.MessageId, remainingDestinations);
+
+            var moved = await InTransactionAsync(
+                (context, token) => MoveToErrorQueueAsync(context, leased.Sequence, leased.LeaseId, destinations, keepDestinations: false, reason, token),
+                cancellationToken);
+            if (!moved)
+            {
+                LeaseLost(leased.MessageId);
+            }
+
+            leased.Settled = true;
         }
 
         private static async Task<TContext> CreateContextAsync(AsyncServiceScope scope, CancellationToken cancellationToken)
@@ -450,14 +462,6 @@ namespace Polochon.Messaging.SqlServer
             }
         }
 
-        private static UnreadableMessage Unreadable(TContext context, Guid messageId, string messageType, string payload, int attempts)
-            => new(
-                Source: $"outbox:{context.Model.FindEntityType(typeof(OutboxRecord))?.GetSchemaQualifiedTableName()}",
-                MessageId: messageId.ToString(),
-                MessageType: messageType,
-                Content: payload,
-                Attempt: Math.Max(attempts, 1));
-
         private static async Task<int> ReleaseAsync(TContext context, OutboxSql sql, long sequence, Guid leaseId, string? error, int undo, TimeSpan delay, string? destinations, CancellationToken cancellationToken)
             => await context.Database.ExecuteSqlRawAsync(
                 sql.Release,
@@ -498,22 +502,6 @@ namespace Polochon.Messaging.SqlServer
                 MessageType = typeName,
                 Payload = JsonSerializer.Serialize(message, type, serializerOptions),
             };
-        }
-
-        /// <summary>The integration event a row holds, or <c>null</c> if it cannot be read back.</summary>
-        private IIntegrationEvent? TryDeserialize(string messageType, string payload)
-        {
-            try
-            {
-                var type = Type.GetType(messageType, throwOnError: false);
-                return type is null || !typeof(IIntegrationEvent).IsAssignableFrom(type)
-                    ? null
-                    : JsonSerializer.Deserialize(payload, type, serializerOptions) as IIntegrationEvent;
-            }
-            catch (Exception ex) when (ex is JsonException or NotSupportedException or ArgumentException or IOException or BadImageFormatException)
-            {
-                return null;
-            }
         }
 
         /// <summary>
@@ -559,27 +547,98 @@ namespace Polochon.Messaging.SqlServer
         }
 
         /// <summary>
-        /// Writes a row that cannot be read back to the error queue, as it is stored, then marks it
-        /// processed with <paramref name="reason"/>. If the error queue fails, the row stays pending
-        /// and is read again after <see cref="SqlServerOutboxOptions.UnknownTypeRetryDelay"/>.
+        /// Moves a row that cannot be read back to the error queue table, as it is stored, in the
+        /// same transaction as it is marked processed with <paramref name="reason"/>. If that fails,
+        /// the row stays pending and is read again after <see cref="SqlServerOutboxOptions.UnknownTypeRetryDelay"/>.
         /// </summary>
         private async Task DeadLetterUnreadableAsync(TContext context, OutboxSql sql, ClaimedRow row, Guid leaseId, Exception reason)
         {
-            logger.LogError(reason, "Outbox message {MessageId} ({MessageType}) cannot be read back: moving it to the error queue", row.MessageId, row.MessageType);
+            logger.LogError(reason, "Outbox message {MessageId} ({MessageType}) cannot be read back: moving it to the outbox error queue", row.MessageId, row.MessageType);
 
             try
             {
-                await errorQueue.PublishUnreadableMessageAsync(Unreadable(context, row.MessageId, row.MessageType, row.Payload, row.Attempts), reason, CancellationToken.None);
+                var moved = await InTransactionAsync(
+                    (transactionContext, token) => MoveToErrorQueueAsync(transactionContext, row.Sequence, leaseId, destinations: null, keepDestinations: true, reason, token),
+                    CancellationToken.None);
+                if (!moved)
+                {
+                    LeaseLost(row.MessageId);
+                }
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Error queue failed for unreadable outbox message {MessageId}: it stays pending", row.MessageId);
+                logger.LogError(ex, "Could not move unreadable outbox message {MessageId} to the outbox error queue: it stays pending", row.MessageId);
                 _ = await ReleaseAsync(context, sql, row.Sequence, leaseId, Describe(reason), undo: 0, options.UnknownTypeRetryDelay, destinations: null, CancellationToken.None);
-                return;
+            }
+        }
+
+        /// <summary>
+        /// Marks the leased row processed with <paramref name="reason"/> and copies it to the error
+        /// queue table, with <paramref name="destinations"/> - or its own when
+        /// <paramref name="keepDestinations"/> - in the caller's transaction.
+        /// </summary>
+        /// <returns><c>false</c> if the lease was lost: nothing was moved.</returns>
+        private static async Task<bool> MoveToErrorQueueAsync(TContext context, long sequence, Guid leaseId, string? destinations, bool keepDestinations, Exception reason, CancellationToken cancellationToken)
+        {
+            var rows = await context.Database.SqlQueryRaw<SettledRow>(
+                OutboxSql.For(context).DeadLetter,
+                new SqlParameter("@sequence", SqlDbType.BigInt) { Value = sequence },
+                new SqlParameter("@lease", SqlDbType.UniqueIdentifier) { Value = leaseId },
+                ErrorParameter(Describe(reason))).ToListAsync(cancellationToken);
+            if (rows.Count == 0)
+            {
+                return false;
             }
 
-            await MarkProcessedAsync(context, sql, row.Sequence, leaseId, row.MessageId, Describe(reason), CancellationToken.None);
+            _ = context.Set<OutboxErrorRecord>().Add(ErrorRow(rows[0], keepDestinations ? rows[0].Destinations : destinations, reason));
+            _ = await context.SaveChangesAsync(cancellationToken);
+            return true;
         }
+
+        private static OutboxErrorRecord ErrorRow(SettledRow row, string? destinations, Exception reason)
+            => new()
+            {
+                Id = Guid.CreateVersion7(),
+                MessageId = row.MessageId,
+                MessageType = row.MessageType,
+                Payload = row.Payload,
+                Destinations = destinations,
+                Error = reason.ToString(),
+                Attempts = Math.Max(row.Attempts, 1),
+            };
+
+        private static string SerializeDestinations(Guid messageId, IReadOnlyCollection<string> destinations)
+        {
+            var json = JsonSerializer.Serialize(destinations);
+            return json.Length <= ModelBuilderExtensions.MaxDestinationsLength
+                ? json
+                : throw new InvalidOperationException($"The remaining destinations of outbox message '{messageId}' do not fit the {ModelBuilderExtensions.MaxDestinationsLength} characters the outbox can store.");
+        }
+
+        /// <summary>
+        /// Runs <paramref name="work"/> in a transaction of its own, on a context of its own, through
+        /// the context's execution strategy (so a retrying strategy retries the whole transaction).
+        /// </summary>
+        private async Task<T> InTransactionAsync<T>(Func<TContext, CancellationToken, Task<T>> work, CancellationToken cancellationToken)
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            await using var context = await CreateContextAsync(scope, cancellationToken);
+            OutboxSql.EnsureMapped(context);
+            return await context.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+            {
+                context.ChangeTracker.Clear();
+                await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+                var result = await work(context, cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                return result;
+            });
+        }
+
+        private void LeaseLost(Guid messageId)
+            => logger.LogWarning(
+                "Outbox message {MessageId} was settled after its lease of {LeaseDuration} expired: another reader may deliver it again",
+                messageId,
+                options.LeaseDuration);
 
         private async Task MarkProcessedAsync(TContext context, OutboxSql sql, long sequence, Guid leaseId, Guid messageId, string? error, CancellationToken cancellationToken)
         {
@@ -595,10 +654,7 @@ namespace Polochon.Messaging.SqlServer
             if (affected == 0)
             {
                 // The lease expired and another reader took the row over: it may be delivered twice.
-                logger.LogWarning(
-                    "Outbox message {MessageId} was settled after its lease of {LeaseDuration} expired: another reader may deliver it again",
-                    messageId,
-                    options.LeaseDuration);
+                LeaseLost(messageId);
             }
         }
 
@@ -692,6 +748,20 @@ namespace Polochon.Messaging.SqlServer
             public long Waiting { get; set; }
 
             public int? MaxAttempt { get; set; }
+        }
+
+        /// <summary>A row as returned by the statements settling it for the error queue.</summary>
+        internal sealed class SettledRow
+        {
+            public Guid MessageId { get; set; }
+
+            public string MessageType { get; set; } = string.Empty;
+
+            public string Payload { get; set; } = string.Empty;
+
+            public int Attempts { get; set; }
+
+            public string? Destinations { get; set; }
         }
 
         internal sealed class ClaimedRow

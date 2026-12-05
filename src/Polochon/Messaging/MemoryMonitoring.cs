@@ -41,7 +41,7 @@ namespace Polochon.Messaging
             return new MessagePage(page.Select(x => ToMonitored(x, now)).ToList(), next);
         }
 
-        /// <summary>The reason recorded in the error queue for a message abandoned from a monitor.</summary>
+        /// <summary>The reason recorded in a dead-letter queue for a message abandoned from a monitor.</summary>
         public static Exception Abandoned(string queue, string reason)
             => new InvalidOperationException($"Abandoned from the {queue} monitor: {reason}");
     }

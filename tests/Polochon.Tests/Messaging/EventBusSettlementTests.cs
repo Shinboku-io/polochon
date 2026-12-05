@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 using Polochon.Abstractions.Modules;
@@ -42,7 +43,7 @@ namespace Polochon.Tests.Messaging
         [Fact(DisplayName = "RelayPendingMessagesAsync retries a failed delivery for that module only, after 30 seconds")]
         public async Task RetriesFailedDeliveryForThatModuleOnly()
         {
-            await using var provider = await StartAsync(s => s.AddModule<FailingDestinationModule>());
+            await using var provider = await StartAsync(p => p.Host<FailingDestinationModule>());
             var (outbox, destination) = Modules(provider);
             await outbox.PublishMessageAsync(new TestIntegrationEvent("partly-delivered"), CancellationToken.None);
 
@@ -61,7 +62,7 @@ namespace Polochon.Tests.Messaging
         [Fact(DisplayName = "RelayPendingMessagesAsync retries a message invalid for an inbox for that module only, after 5 minutes")]
         public async Task RetriesMessageInvalidForAnInbox()
         {
-            await using var provider = await StartAsync(s => s.AddModule<RejectingDestinationModule>());
+            await using var provider = await StartAsync(p => p.Host<RejectingDestinationModule>());
             var (outbox, destination) = Modules(provider);
             await outbox.PublishMessageAsync(new TestIntegrationEvent("not-for-everyone"), CancellationToken.None);
 
@@ -78,7 +79,7 @@ namespace Polochon.Tests.Messaging
         [Fact(DisplayName = "RelayPendingMessagesAsync retries after the shorter delay when both kinds of failure happen")]
         public async Task RetriesAfterTheShorterDelay()
         {
-            await using var provider = await StartAsync(s => s.AddModule<FailingDestinationModule>(), s => s.AddModule<RejectingDestinationModule>());
+            await using var provider = await StartAsync(p => p.Host<FailingDestinationModule>(), p => p.Host<RejectingDestinationModule>());
             var (outbox, _) = Modules(provider);
             await outbox.PublishMessageAsync(new TestIntegrationEvent("both"), CancellationToken.None);
 
@@ -93,7 +94,7 @@ namespace Polochon.Tests.Messaging
         [Fact(DisplayName = "RelayPendingMessagesAsync delivers a retried message only to its remaining destinations")]
         public async Task DeliversRetriedMessageToRemainingDestinationsOnly()
         {
-            await using var provider = await StartAsync(s => s.AddModule<OtherDestinationModule>());
+            await using var provider = await StartAsync(p => p.Host<OtherDestinationModule>());
             var (outbox, destination) = Modules(provider);
             var other = provider.GetServices<IModularModule>().OfType<OtherDestinationModule>().Single();
             outbox.EnqueueRetried(new TestIntegrationEvent("second-try"), ["other-destination"]);
@@ -107,20 +108,115 @@ namespace Polochon.Tests.Messaging
             Assert.Equal(["second-try"], other.GetRequiredService<Recorder>().Received);
         }
 
-        /// <summary>A remaining destination that is not registered any more is dropped: the message is completed.</summary>
-        [Fact(DisplayName = "RelayPendingMessagesAsync drops a remaining destination that no longer exists")]
-        public async Task DropsDestinationThatNoLongerExists()
+        /// <summary>
+        /// A remaining destination this process does not register is kept, never dropped (#39):
+        /// another process relaying the same durable outbox may register it.
+        /// </summary>
+        [Fact(DisplayName = "RelayPendingMessagesAsync keeps a remaining destination this process does not register, after 5 minutes")]
+        public async Task KeepsDestinationNotRegisteredHere()
         {
             await using var provider = await StartAsync();
             var (outbox, destination) = Modules(provider);
-            outbox.EnqueueRetried(new TestIntegrationEvent("orphan"), ["removed-module"]);
+            outbox.EnqueueRetried(new TestIntegrationEvent("owed"), ["elsewhere-module"]);
 
             await provider.GetRequiredService<EventBus>().RelayPendingMessagesAsync();
 
-            Assert.Single(outbox.Completed);
-            Assert.Empty(outbox.Retried);
+            Assert.Empty(outbox.Completed);
+            var retried = Assert.Single(outbox.Retried);
+            Assert.Equal(TimeSpan.FromMinutes(5), retried.Delay);
+            Assert.Equal(["elsewhere-module"], retried.Remaining);
             _ = await destination.ProcessInboxAsync();
             Assert.Empty(destination.GetRequiredService<Recorder>().Received);
+        }
+
+        /// <summary>
+        /// The reachable remaining destinations still get the message; it is given back only for
+        /// the one this process does not register.
+        /// </summary>
+        [Fact(DisplayName = "RelayPendingMessagesAsync delivers to the reachable remaining destinations and keeps the others")]
+        public async Task DeliversReachableAndKeepsUnreachable()
+        {
+            await using var provider = await StartAsync();
+            var (outbox, destination) = Modules(provider);
+            outbox.EnqueueRetried(new TestIntegrationEvent("half-owed"), ["destination", "elsewhere-module"]);
+
+            await provider.GetRequiredService<EventBus>().RelayPendingMessagesAsync();
+
+            var retried = Assert.Single(outbox.Retried);
+            Assert.Equal(["elsewhere-module"], retried.Remaining);
+            _ = await destination.ProcessInboxAsync();
+            Assert.Equal(["half-owed"], destination.GetRequiredService<Recorder>().Received);
+        }
+
+        /// <summary>
+        /// A remaining destination registered here without a handler for the event (e.g. a facade
+        /// from an older build) is kept too: the process hosting it may handle it.
+        /// </summary>
+        [Fact(DisplayName = "RelayPendingMessagesAsync keeps a remaining destination that does not handle the event in this process")]
+        public async Task KeepsDestinationNotHandlingTheEventHere()
+        {
+            await using var provider = await StartAsync(p => p.Host<DeafDestinationModule>());
+            var (outbox, _) = Modules(provider);
+            outbox.EnqueueRetried(new TestIntegrationEvent("unheard"), ["deaf-destination"]);
+
+            await provider.GetRequiredService<EventBus>().RelayPendingMessagesAsync();
+
+            Assert.Empty(outbox.Completed);
+            Assert.Equal(["deaf-destination"], Assert.Single(outbox.Retried).Remaining);
+        }
+
+        /// <summary>
+        /// The shortest delay wins when an unreachable destination and a failed delivery are both
+        /// retried.
+        /// </summary>
+        [Fact(DisplayName = "RelayPendingMessagesAsync retries an unreachable destination with a failed one after the shorter delay")]
+        public async Task RetriesUnreachableAndFailedAfterTheShorterDelay()
+        {
+            await using var provider = await StartAsync(p => p.Host<FailingDestinationModule>());
+            var (outbox, _) = Modules(provider);
+            outbox.EnqueueRetried(new TestIntegrationEvent("both"), ["failing-destination", "elsewhere-module"]);
+
+            await provider.GetRequiredService<EventBus>().RelayPendingMessagesAsync();
+
+            var retried = Assert.Single(outbox.Retried);
+            Assert.Equal(TimeSpan.FromSeconds(30), retried.Delay);
+            Assert.Equal(["elsewhere-module", "failing-destination"], retried.Remaining.Order());
+        }
+
+        /// <summary>
+        /// Past <see cref="EventBusOptions.MaxDeliveryAttempts"/>, a message some modules still did
+        /// not get is moved to the outbox's error queue with those modules, not retried again.
+        /// </summary>
+        [Fact(DisplayName = "RelayPendingMessagesAsync dead-letters a message past MaxDeliveryAttempts, with its remaining destinations")]
+        public async Task DeadLettersPastMaxDeliveryAttempts()
+        {
+            await using var provider = await StartAsync(p => p.Host<FailingDestinationModule>(), MaxDeliveryAttempts(3));
+            var (outbox, destination) = Modules(provider);
+            outbox.EnqueueRetried(new TestIntegrationEvent("given-up"), ["destination", "failing-destination", "elsewhere-module"], attempt: 3);
+
+            await provider.GetRequiredService<EventBus>().RelayPendingMessagesAsync();
+
+            Assert.Empty(outbox.Completed);
+            Assert.Empty(outbox.Retried);
+            var deadLettered = Assert.Single(outbox.DeadLettered);
+            Assert.Equal(["elsewhere-module", "failing-destination"], deadLettered.Remaining.Order());
+            Assert.Contains("MaxDeliveryAttempts", deadLettered.Reason.Message, StringComparison.Ordinal);
+            _ = await destination.ProcessInboxAsync();
+            Assert.Equal(["given-up"], destination.GetRequiredService<Recorder>().Received);
+        }
+
+        /// <summary>Below <see cref="EventBusOptions.MaxDeliveryAttempts"/>, a failed message is retried as usual.</summary>
+        [Fact(DisplayName = "RelayPendingMessagesAsync retries a message below MaxDeliveryAttempts")]
+        public async Task RetriesBelowMaxDeliveryAttempts()
+        {
+            await using var provider = await StartAsync(p => p.Host<FailingDestinationModule>(), MaxDeliveryAttempts(3));
+            var (outbox, _) = Modules(provider);
+            outbox.EnqueueRetried(new TestIntegrationEvent("again"), ["failing-destination"], attempt: 2);
+
+            await provider.GetRequiredService<EventBus>().RelayPendingMessagesAsync();
+
+            Assert.Empty(outbox.DeadLettered);
+            Assert.Equal(["failing-destination"], Assert.Single(outbox.Retried).Remaining);
         }
 
         /// <summary>Invalid bus options are refused.</summary>
@@ -131,7 +227,12 @@ namespace Polochon.Tests.Messaging
 
             _ = Assert.Throws<ArgumentOutOfRangeException>(() => new EventBus([], new EventBusOptions { InvalidForInboxRetryDelay = TimeSpan.Zero }, logger));
             _ = Assert.Throws<ArgumentOutOfRangeException>(() => new EventBus([], new EventBusOptions { DeliveryFailureRetryDelay = TimeSpan.Zero }, logger));
+            _ = Assert.Throws<ArgumentOutOfRangeException>(() => new EventBus([], new EventBusOptions { UnreachableDestinationRetryDelay = TimeSpan.Zero }, logger));
+            _ = Assert.Throws<ArgumentOutOfRangeException>(() => new EventBus([], new EventBusOptions { MaxDeliveryAttempts = 0 }, logger));
         }
+
+        private static Action<PolochonBuilder> MaxDeliveryAttempts(int attempts)
+            => polochon => polochon.Services.Replace(ServiceDescriptor.Singleton(new EventBusOptions { MaxDeliveryAttempts = attempts }));
 
         private static (ScriptedOutbox Outbox, DestinationModule Destination) Modules(ServiceProvider provider)
         {
@@ -141,16 +242,17 @@ namespace Polochon.Tests.Messaging
 
         private static string Payload(OutboxMessage message) => ((TestIntegrationEvent)message.Message).Payload;
 
-        private static async Task<ServiceProvider> StartAsync(params Action<IServiceCollection>[] extraModules)
+        private static async Task<ServiceProvider> StartAsync(params Action<PolochonBuilder>[] extraModules)
         {
             var services = new ServiceCollection();
-            _ = services.AddPolochon();
-            _ = services.AddModule<SourceModule>();
-            _ = services.AddModule<DestinationModule>();
-            foreach (var addModule in extraModules)
+            _ = services.AddPolochon(p =>
             {
-                addModule(services);
-            }
+                _ = p.Host<SourceModule>().Host<DestinationModule>();
+                foreach (var addModule in extraModules)
+                {
+                    addModule(p);
+                }
+            });
 
             var provider = services.BuildServiceProvider();
             foreach (var module in provider.GetServices<IModularModule>())
@@ -178,14 +280,22 @@ namespace Polochon.Tests.Messaging
 
             public List<(OutboxMessage Message, TimeSpan Delay, IReadOnlyCollection<string> Remaining)> Retried { get; } = [];
 
+            public List<(OutboxMessage Message, IReadOnlyCollection<string> Remaining, Exception Reason)> DeadLettered { get; } = [];
+
             public ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
             {
                 pending.Enqueue(new OutboxMessage(Guid.NewGuid(), message, 1));
                 return ValueTask.CompletedTask;
             }
 
-            public void EnqueueRetried(IIntegrationEvent message, IReadOnlyCollection<string> destinations)
-                => pending.Enqueue(new OutboxMessage(Guid.NewGuid(), message, 2, destinations));
+            public void EnqueueRetried(IIntegrationEvent message, IReadOnlyCollection<string> destinations, int attempt = 2)
+                => pending.Enqueue(new OutboxMessage(Guid.NewGuid(), message, attempt, destinations));
+
+            public ValueTask DeadLetterAsync(OutboxMessage message, IReadOnlyCollection<string> remainingDestinations, Exception reason, CancellationToken cancellationToken)
+            {
+                DeadLettered.Add((message, remainingDestinations, reason));
+                return ValueTask.CompletedTask;
+            }
 
             public MessageValidation Validate(IIntegrationEvent message) => MessageValidation.Valid;
 
@@ -266,6 +376,15 @@ namespace Polochon.Tests.Messaging
             }
 
             protected override void ConfigureAdditionalServices(IServiceCollection services) => AddRecorders(services);
+        }
+
+        /// <summary>A module registered here, without any handler: it handles no event in this process.</summary>
+        private sealed class DeafDestinationModule : ModuleBase
+        {
+            public DeafDestinationModule()
+                : base("deaf-destination", [])
+            {
+            }
         }
 
         private sealed class RejectingDestinationModule : ModuleBase

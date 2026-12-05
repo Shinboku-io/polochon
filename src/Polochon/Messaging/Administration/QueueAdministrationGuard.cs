@@ -60,20 +60,28 @@ namespace Polochon.Messaging.Administration
                     Require(errors, peek.PageSize is >= 1 and <= PeekQueueMessagesQuery.MaxPageSize, "PageSize", $"The page size must be between 1 and {PeekQueueMessagesQuery.MaxPageSize}.");
                     break;
                 case AbandonQueueMessageCommand abandon:
-                    Require(errors, abandon.Queue is ModuleQueue.Outbox or ModuleQueue.Inbox, "Queue", "Only an outbox or inbox message can be abandoned; delete an error queue message instead.");
+                    Require(errors, abandon.Queue is ModuleQueue.Outbox or ModuleQueue.Inbox, "Queue", "Only an outbox or inbox message can be abandoned; delete a dead-letter queue message instead.");
                     RequireId(errors, abandon.MessageId);
                     Require(errors, !string.IsNullOrWhiteSpace(abandon.Reason), "Reason", "A reason is required: it is kept as the message's error.");
                     break;
                 case DeleteErrorMessageCommand delete:
+                    RequireDeadLetterQueue(errors, delete.Queue);
                     RequireId(errors, delete.MessageId);
                     break;
                 case RequeueErrorMessageCommand requeue:
+                    RequireDeadLetterQueue(errors, requeue.Queue);
                     RequireId(errors, requeue.MessageId);
+                    break;
+                case PurgeErrorQueueCommand purge:
+                    RequireDeadLetterQueue(errors, purge.Queue);
                     break;
             }
 
             return errors;
         }
+
+        private static void RequireDeadLetterQueue(List<ValidationError> errors, ModuleQueue queue)
+            => Require(errors, queue is ModuleQueue.OutboxErrors or ModuleQueue.PoisonQueue, "Queue", "Only a dead-letter queue (OutboxErrors or PoisonQueue) holds messages to delete, requeue or purge.");
 
         private static void RequireId(List<ValidationError> errors, string messageId)
             => Require(errors, !string.IsNullOrWhiteSpace(messageId), "MessageId", "A message id is required.");

@@ -35,7 +35,7 @@ namespace Polochon.Modules
         /// <remarks>
         /// Nothing is registered yet: the module's container is configured by
         /// <see cref="InitializeAsync"/>, once the host knows whether it hosts this module or only
-        /// relays events to its inbox (see <c>AddInboxFacade&lt;TModule&gt;()</c>).
+        /// relays events to its inbox (a facade: see <c>PolochonBuilder</c>).
         /// </remarks>
         /// <param name="moduleName">The name of the module.</param>
         /// <param name="types">Assemblies where business logic for mediation is defined. For mediation configuration.</param>
@@ -51,11 +51,11 @@ namespace Polochon.Modules
         public string Name { get; }
 
         /// <summary>
-        /// Whether this process only relays integration events to this module's persistent inbox,
-        /// without hosting the module: registered with <c>AddInboxFacade&lt;TModule&gt;()</c>
-        /// instead of <c>AddModule&lt;TModule&gt;()</c>.
+        /// Whether this module is a facade in this process: declared (<c>p.Declare&lt;TModule&gt;</c>)
+        /// but not hosted (<c>p.Host&lt;TModule&gt;</c>), so this process only relays integration
+        /// events to its durable inbox.
         /// </summary>
-        public bool IsInboxFacade => facade is not null;
+        public bool IsFacade => facade is not null;
 
         /// <inheritdoc/>
         public IServiceProvider ServiceProvider
@@ -77,20 +77,20 @@ namespace Polochon.Modules
         /// message sent to this module. Messages a handler sends through its own injected
         /// <see cref="IPolochonDispatcher"/> stay in that scope.
         /// </remarks>
-        /// <exception cref="InvalidOperationException">This module is an inbox facade in this process.</exception>
+        /// <exception cref="InvalidOperationException">This module is a facade in this process.</exception>
         public async ValueTask<TResponse> SendQueryAsync<TResponse>(IQuery<TResponse> query, CancellationToken cancellationToken = default)
         {
-            ThrowIfInboxFacade(query);
+            ThrowIfFacade(query);
             await using var scope = ServiceProvider.CreateAsyncScope();
             return await scope.ServiceProvider.GetRequiredService<IPolochonDispatcher>().SendQueryAsync(query, cancellationToken);
         }
 
         /// <inheritdoc/>
         /// <remarks>Handled in a DI scope of its own - see <see cref="SendQueryAsync{TResponse}"/>.</remarks>
-        /// <exception cref="InvalidOperationException">This module is an inbox facade in this process.</exception>
+        /// <exception cref="InvalidOperationException">This module is a facade in this process.</exception>
         public async ValueTask<TResponse> SendCommandAsync<TResponse>(ICommand<TResponse> command, CancellationToken cancellationToken = default)
         {
-            ThrowIfInboxFacade(command);
+            ThrowIfFacade(command);
             await using var scope = ServiceProvider.CreateAsyncScope();
             return await scope.ServiceProvider.GetRequiredService<IPolochonDispatcher>().SendCommandAsync(command, cancellationToken);
         }
@@ -111,7 +111,7 @@ namespace Polochon.Modules
 
         /// <inheritdoc/>
         /// <remarks>
-        /// An inbox facade answers from the integration events its module's handlers handle, read
+        /// A facade answers from the integration events its module's handlers handle, read
         /// from the module's assemblies without registering those handlers.
         /// </remarks>
         public bool CanHandleIntegrationEvent(IIntegrationEvent integrationEvent)
@@ -140,59 +140,59 @@ namespace Polochon.Modules
         /// Reads this module's inbox until it is empty, handling every integration event exactly as
         /// an <see cref="InboxProcessor"/> would - each in a DI scope of its own, as the system
         /// identity - then returns. An invalid message (see <see cref="PoisonMessageException.IsPoison"/>)
-        /// is moved to the module's <see cref="IErrorQueue"/>; a valid one whose handling fails stays
+        /// is moved to the module's <see cref="IPoisonQueue"/>; a valid one whose handling fails stays
         /// in the inbox, to be retried by a later drain. The drain stops after
         /// <see cref="InboxProcessingOptions.DefaultMaxConsecutiveFailures"/> such failures in a row.
         /// </summary>
         /// <remarks>
-        /// The on-demand counterpart of <c>WithInboxProcessing</c>: for a module deployed on its own
+        /// The on-demand counterpart of <c>WithAutoInboxProcessing</c>: for a module deployed on its own
         /// and started by something outside the process when its inbox has messages (e.g. an Azure
         /// Container Apps job scaled by KEDA on the inbox queue), instead of a background service
         /// polling it. Call it once the module is initialized (after the host has started), and use
         /// <c>DrainInboxAsync&lt;TModule&gt;()</c> on the host's services to also relay the
         /// integration events those messages raised before the process exits. Does not throw when a
-        /// handler, the inbox or the error queue fails; check <see cref="InboxDrainResult.Error"/>
+        /// handler, the inbox or the poison queue fails; check <see cref="InboxDrainResult.Error"/>
         /// (the first failure that left a message in the inbox) and <see cref="InboxDrainResult.Failed"/> instead.
         /// </remarks>
         /// <param name="cancellationToken">Stops the drain between two messages; a message already being handled is finished.</param>
         /// <returns>How many messages were read, how many of them failed, and the first failure that left a message in the inbox.</returns>
-        /// <exception cref="InvalidOperationException">The module has not been initialized, or is an inbox facade in this process.</exception>
+        /// <exception cref="InvalidOperationException">The module has not been initialized, or is a facade in this process.</exception>
         public Task<InboxDrainResult> ProcessInboxAsync(CancellationToken cancellationToken = default)
         {
             if (facade is not null)
             {
-                throw new InvalidOperationException($"Module '{Name}' is an inbox facade in this process: its inbox is processed by the process that hosts the module (AddModule).");
+                throw new InvalidOperationException($"Module '{Name}' is a facade in this process (declared, not hosted): its inbox is processed by the process that hosts the module (Host<{GetType().Name}>).");
             }
 
             return InboxDrainer.DrainAsync(this, GetRequiredService<ILogger<InboxProcessor>>(), cancellationToken);
         }
 
         /// <summary>
-        /// Whether this module is an inbox facade whose module declares a handler for
+        /// Whether this module is a facade whose module declares a handler for
         /// <paramref name="messageType"/> (a command or query type): used to explain why no module
         /// of this process handles it.
         /// </summary>
-        internal bool IsInboxFacadeFor(Type messageType)
+        internal bool IsFacadeFor(Type messageType)
             => facade is not null && (facade.Commands.Contains(messageType) || facade.Queries.Contains(messageType));
 
         /// <summary>
-        /// Makes this module an inbox facade (see <see cref="IsInboxFacade"/>). Called by
-        /// <c>AddInboxFacade&lt;TModule&gt;()</c> right after creating it, before it is initialized.
+        /// Makes this module a facade (see <see cref="IsFacade"/>). Called by <c>AddPolochon</c>
+        /// right after creating a declared module this process does not host, before it is initialized.
         /// </summary>
-        internal void AsInboxFacade()
+        internal void AsFacade()
             => facade = HandledMessageTypes.Scan(types.SelectMany(a => a.GetTypes()));
 
-        private void ThrowIfInboxFacade(object message)
+        private void ThrowIfFacade(object message)
         {
-            // A facade's queues can still be administered: its persistent inbox is real.
+            // A facade's queues can still be administered: its durable inbox is real.
             if (facade is not null && message is not IQueueAdministrationRequest)
             {
-                throw InboxFacadeException(Name, message.GetType());
+                throw FacadeException(Name, GetType(), message.GetType());
             }
         }
 
-        internal static InvalidOperationException InboxFacadeException(string moduleName, Type messageType)
-            => new($"{messageType.Name} is handled by module '{moduleName}', which this process only registers as an inbox facade (AddInboxFacade): send it from a process that hosts the module (AddModule).");
+        internal static InvalidOperationException FacadeException(string moduleName, Type moduleType, Type messageType)
+            => new($"{messageType.Name} is handled by module '{moduleName}', which this process only declares (a facade): send it from a process that hosts the module (Host<{moduleType.Name}>).");
 
         /// <summary>
         /// Configures the services for this module.
@@ -234,8 +234,8 @@ namespace Polochon.Modules
 
         /// <summary>
         /// Queues a callback that configures this module's isolated service collection. Called by
-        /// <c>AddModule&lt;TModule&gt;()</c> to apply configuration layered on by an <see cref="IModularModuleBuilder"/>
-        /// (e.g. from a Polochon extension package such as Polochon.Serilog).
+        /// <c>AddPolochon</c> to apply the callbacks of the module's declaration, then of its host
+        /// (see <see cref="IModuleBuilder{TSelf}.Configure"/>).
         /// </summary>
         /// <param name="configure">A callback that configures the module's isolated service collection, given the module instance.</param>
         internal void AddConfigurator(Action<IServiceCollection, ModuleBase> configure) => externalConfigurators.Add(configure);
@@ -248,12 +248,12 @@ namespace Polochon.Modules
         /// its first message.
         /// </para>
         /// <para>
-        /// An inbox facade registers none of its module's handlers or services: neither
+        /// A facade registers none of its module's handlers or services: neither
         /// <see cref="ConfigureServices"/>, <see cref="ConfigureAdditionalServices"/> nor
         /// <see cref="OnInitializedAsync"/> run, only Polochon's own services (queues, logging,
-        /// telemetry) and the configuration layered on by its builder (e.g. its persistent inbox).
-        /// It fails here when its inbox is still the in-memory one, which would lose every event
-        /// when the process stops.
+        /// telemetry) and the callbacks of its declaration (e.g. its durable inbox).
+        /// Like every declared module, it fails here when its inbox or poison queue is still the
+        /// in-memory one, which would lose every event when the process stops.
         /// </para>
         /// </remarks>
         /// <exception cref="InvalidOperationException">A startup check failed, or the module was already initialized.</exception>
@@ -267,7 +267,6 @@ namespace Polochon.Modules
             if (facade is not null)
             {
                 AddKernelServices(serviceCollection, []);
-                _ = serviceCollection.AddSingleton<IModuleStartupCheck, PersistentInboxCheck>();
                 ApplyExternalConfigurators();
                 serviceProvider = serviceCollection.BuildServiceProvider();
                 RunStartupChecks(serviceProvider);

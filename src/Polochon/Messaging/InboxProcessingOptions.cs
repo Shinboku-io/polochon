@@ -23,26 +23,26 @@ namespace Polochon.Messaging
     }
 
     /// <summary>
-    /// Configures an <see cref="InboxProcessor"/> - see <c>WithInboxProcessing(InboxProcessingOptions)</c>.
+    /// Configures an <see cref="InboxProcessor"/> - see <c>WithAutoInboxProcessing(InboxProcessingOptions)</c>.
     /// </summary>
     /// <example>
     /// A module of a modular monolith with an Azure Storage Queue inbox, read only on delivery,
     /// with a safety read after 5 idle minutes:
     /// <code>
-    /// services.AddModule&lt;SalesModule&gt;()
-    ///     .WithAzureQueueInbox(inboxOptions)
-    ///     .WithInboxProcessing(new InboxProcessingOptions
+    /// services.AddPolochon(p => p
+    ///     .Declare&lt;SalesModule&gt;(m => m.WithAzureQueueInbox(inboxOptions))
+    ///     .Host&lt;SalesModule&gt;(h => h.WithAutoInboxProcessing(new InboxProcessingOptions
     ///     {
     ///         Mode = InboxProcessingMode.InProcess,
     ///         IdleSweep = TimeSpan.FromMinutes(5),
-    ///     });
+    ///     })));
     /// </code>
     /// </example>
     public sealed class InboxProcessingOptions
     {
         /// <summary>
         /// When to read the inbox. Defaults to <see cref="InboxProcessingMode.Polling"/>, the
-        /// behavior of <c>WithInboxProcessing(TimeSpan?)</c>.
+        /// behavior of <c>WithAutoInboxProcessing(TimeSpan?)</c>.
         /// </summary>
         public InboxProcessingMode Mode { get; set; } = InboxProcessingMode.Polling;
 

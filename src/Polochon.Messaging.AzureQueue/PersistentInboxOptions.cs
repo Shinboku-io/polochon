@@ -18,11 +18,11 @@ namespace Polochon.Messaging.AzureQueue
         public required string InboxQueueName { get; set; }
 
         /// <summary>
-        /// The name of this module's error queue (see <see cref="AzureQueueErrorQueue"/>), registered
-        /// as the module's <see cref="IErrorQueue"/> by <c>WithAzureQueueInbox</c>: where an invalid
-        /// or abandoned message ends up.
+        /// The name of this module's poison queue (see <see cref="AzureQueuePoisonQueue"/>), registered
+        /// as the module's <see cref="IPoisonQueue"/> by <c>WithAzureQueueInbox</c>: where an invalid
+        /// or abandoned message ends up. Defaults to <c>error-queue</c>, the name it had before 0.9.
         /// </summary>
-        public string ErrorQueueName { get; set; } = "error-queue";
+        public string PoisonQueueName { get; set; } = "error-queue";
 
         /// <summary>
         /// How long a received message stays invisible to other readers. Renewed every half of it

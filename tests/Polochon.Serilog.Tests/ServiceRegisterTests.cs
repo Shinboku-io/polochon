@@ -1,9 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Console;
-using Polochon;
 using Polochon.Abstractions.Modules;
-using Polochon.Modules;
 using Serilog;
 using Serilog.Core;
 using Serilog.Events;
@@ -117,7 +115,7 @@ namespace Polochon.Serilog.Tests
         }
 
         /// <summary>
-        /// Tests the full pattern this overload exists for: services.AddModule&lt;TModule&gt;().WithSerilog()
+        /// Tests the full pattern this overload exists for: services.AddPolochon(p =&gt; p.Host&lt;TModule&gt;(h =&gt; h.WithSerilog()))
         /// gives the module a working Serilog-backed logger, without touching the global Log.Logger.
         /// </summary>
         [Fact]
@@ -127,8 +125,7 @@ namespace Polochon.Serilog.Tests
             var services = new ServiceCollection();
             var globalLoggerBefore = Log.Logger;
 
-            var builder = services.AddModule<FakeModule>();
-            _ = builder.WithSerilog(config => config.MinimumLevel.Debug());
+            _ = services.AddPolochon(p => p.Host<FakeModule>(h => h.WithSerilog(config => config.MinimumLevel.Debug())));
 
             using var provider = services.BuildServiceProvider();
             var module = (FakeModule)provider.GetRequiredService<IModularModule>();
@@ -146,7 +143,7 @@ namespace Polochon.Serilog.Tests
         }
 
         /// <summary>
-        /// Tests that IModularModuleBuilder.WithSerilog() tags every emitted log event with the
+        /// Tests that the module builder's WithSerilog() tags every emitted log event with the
         /// module's own Name ("fake" for FakeModule), derived automatically rather than requiring
         /// the caller to repeat it in the configureLogger callback.
         /// </summary>
@@ -157,8 +154,7 @@ namespace Polochon.Serilog.Tests
             var services = new ServiceCollection();
             var sink = new CapturingSink();
 
-            var builder = services.AddModule<FakeModule>();
-            _ = builder.WithSerilog(config => config.WriteTo.Sink(sink));
+            _ = services.AddPolochon(p => p.Host<FakeModule>(h => h.WithSerilog(config => config.WriteTo.Sink(sink))));
 
             using var provider = services.BuildServiceProvider();
             var module = (FakeModule)provider.GetRequiredService<IModularModule>();
@@ -177,20 +173,16 @@ namespace Polochon.Serilog.Tests
         }
 
         /// <summary>
-        /// Tests that IModularModuleBuilder.WithSerilog() returns the same builder instance for chaining.
+        /// Tests that the module builder's WithSerilog() returns the same builder instance for chaining.
         /// </summary>
         [Fact]
         public void ModuleBuilder_WithSerilog_ReturnsSameBuilderInstance()
         {
             // Arrange
             var services = new ServiceCollection();
-            var builder = services.AddModule<FakeModule>();
 
-            // Act
-            var result = builder.WithSerilog();
-
-            // Assert
-            Assert.Same(builder, result);
+            // Act & Assert
+            _ = services.AddPolochon(p => p.Host<FakeModule>(h => Assert.Same(h, h.WithSerilog())));
         }
 
         /// <summary>
@@ -227,10 +219,10 @@ namespace Polochon.Serilog.Tests
             var registeredBefore = new CapturingLoggerProvider();
             var registeredAfter = new CapturingLoggerProvider();
             var services = new ServiceCollection();
-            _ = services.AddModule<FakeModule>()
+            _ = services.AddPolochon(p => p.Host<FakeModule>(h => h
                 .ConfigureModule((moduleServices, _, _) => moduleServices.AddSingleton<ILoggerProvider>(registeredBefore))
                 .WithSerilog()
-                .ConfigureModule((moduleServices, _, _) => moduleServices.AddSingleton<ILoggerProvider>(registeredAfter));
+                .ConfigureModule((moduleServices, _, _) => moduleServices.AddSingleton<ILoggerProvider>(registeredAfter))));
             using var host = services.BuildServiceProvider();
             var module = (FakeModule)host.GetRequiredService<IModularModule>();
             await module.InitializeAsync();

@@ -74,8 +74,8 @@ namespace Polochon.Mediation
 
         // A facade's module may declare the handler: say so rather than "no module found".
         private InvalidOperationException NotHandled(string kind, Type messageType)
-            => modules.OfType<ModuleBase>().FirstOrDefault(m => m.IsInboxFacadeFor(messageType)) is { } facade
-                ? ModuleBase.InboxFacadeException(facade.Name, messageType)
+            => modules.OfType<ModuleBase>().FirstOrDefault(m => m.IsFacadeFor(messageType)) is { } facade
+                ? ModuleBase.FacadeException(facade.Name, facade.GetType(), messageType)
                 : new InvalidOperationException($"No module found to handle {kind} of type {messageType.Name}");
     }
 }

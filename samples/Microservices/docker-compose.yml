@@ -1,0 +1,17 @@
+# The infrastructure of the distributed samples (Microservices and ConsoleDrain): SQL Server for the
+# modules' databases and outboxes, Azurite for their inbox queues. Development only.
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2025-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "Polochon_samples_2026!"
+    ports:
+      - "1433:1433"
+
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:latest
+    # Queues only. --skipApiVersionCheck: the Azure SDK may be newer than the Azurite image.
+    command: azurite-queue --queueHost 0.0.0.0 --skipApiVersionCheck
+    ports:
+      - "10001:10001"

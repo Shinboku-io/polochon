@@ -60,7 +60,7 @@ namespace Polochon.Tests.Messaging
             Assert.Equal(0, first.DeadLettered);
             Assert.IsType<IntegrationEventHandlingException>(first.Error);
             Assert.Equal(["after"], module.GetRequiredService<Recorder>().Received);
-            Assert.Empty(((MemoryErrorQueue)module.GetRequiredService<IErrorQueue>()).Failures);
+            Assert.Empty(((MemoryPoisonQueue)module.GetRequiredService<IPoisonQueue>()).Failures);
 
             // Still there - hidden until its retry delay passes - then retried, never dead-lettered.
             Assert.Equal(1, await module.GetRequiredService<IInboxMonitor>().CountAsync(CancellationToken.None));
@@ -73,7 +73,7 @@ namespace Polochon.Tests.Messaging
                 Assert.NotNull(again.Error);
             }
 
-            Assert.Empty(((MemoryErrorQueue)module.GetRequiredService<IErrorQueue>()).Failures);
+            Assert.Empty(((MemoryPoisonQueue)module.GetRequiredService<IPoisonQueue>()).Failures);
         }
 
         /// <summary>A message whose mapped command fails validation is invalid: moved to the error queue, then removed.</summary>
@@ -89,7 +89,7 @@ namespace Polochon.Tests.Messaging
             var result = await module.ProcessInboxAsync();
 
             Assert.Equal(new InboxDrainResult(2, 1) { DeadLettered = 1 }, result);
-            var failure = Assert.Single(((MemoryErrorQueue)module.GetRequiredService<IErrorQueue>()).Failures);
+            var failure = Assert.Single(((MemoryPoisonQueue)module.GetRequiredService<IPoisonQueue>()).Failures);
             Assert.Equal(RejectingValidator.Invalid, Assert.IsType<TestIntegrationEvent>(failure.Message).Payload);
             Assert.True(Assert.IsType<IntegrationEventHandlingException>(failure.Exception).IsPoison);
             Assert.Equal(new InboxDrainResult(0, 0), await module.ProcessInboxAsync());
@@ -191,9 +191,7 @@ namespace Polochon.Tests.Messaging
         public async Task DrainInboxAsyncDrainsThenRelays()
         {
             var services = new ServiceCollection();
-            _ = services.AddPolochon();
-            _ = services.AddModule<DrainModule>();
-            _ = services.AddModule<OtherModule>();
+            _ = services.AddPolochon(p => p.Host<DrainModule>().Host<OtherModule>());
             await using var provider = services.BuildServiceProvider();
             var modules = provider.GetServices<IModularModule>().ToArray();
             foreach (var module in modules)
@@ -246,8 +244,8 @@ namespace Polochon.Tests.Messaging
 
                 if (failingErrorQueue)
                 {
-                    services.RemoveAll<IErrorQueue>();
-                    services.AddSingleton<IErrorQueue, FailingErrorQueue>();
+                    services.RemoveAll<IPoisonQueue>();
+                    services.AddSingleton<IPoisonQueue, FailingErrorQueue>();
                 }
 
             }
@@ -265,7 +263,7 @@ namespace Polochon.Tests.Messaging
         }
 
         /// <summary>An error queue that is always down.</summary>
-        private sealed class FailingErrorQueue : IErrorQueue
+        private sealed class FailingErrorQueue : IPoisonQueue
         {
             public const string Message = "Error queue down.";
 

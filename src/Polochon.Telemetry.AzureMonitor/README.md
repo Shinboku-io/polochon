@@ -17,11 +17,10 @@ using Polochon;
 using Polochon.Telemetry.AzureMonitor;
 using Polochon.Telemetry.OpenTelemetry;
 
-builder.Services.AddPolochon()
+builder.Services.AddPolochon(p => p
+        .Host<InventoryModule>(h => h.WithOpenTelemetry())) // the module's logs too
     .WithOpenTelemetry(telemetry => telemetry.ServiceName = builder.Environment.ApplicationName)
     .WithAzureMonitor();
-
-builder.Services.AddInventory().WithOpenTelemetry(); // the module's logs too
 ```
 
 With no configuration, the connection string comes from the standard `APPLICATIONINSIGHTS_CONNECTION_STRING` environment variable, which App Service and Container Apps can set for you. Call `WithAzureMonitor()` after `WithOpenTelemetry()`; calling it first throws.

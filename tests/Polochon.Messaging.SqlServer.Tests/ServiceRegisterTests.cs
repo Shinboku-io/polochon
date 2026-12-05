@@ -12,7 +12,7 @@ using Xunit;
 namespace Polochon.Messaging.SqlServer.Tests
 {
     /// <summary>
-    /// Tests for <see cref="ServiceRegister.WithSqlServerOutbox"/>, option validation, and the
+    /// Tests for <see cref="ServiceRegister.WithSqlServerOutbox{TContext}(IHostedModuleBuilder, SqlServerOutboxOptions?)"/>, option validation, and the
     /// transactional write path - none of which need a SQL Server.
     /// </summary>
     public sealed class ServiceRegisterTests
@@ -22,7 +22,7 @@ namespace Polochon.Messaging.SqlServer.Tests
         public async Task WithSqlServerOutbox_ReplacesTheModulesInMemoryOutbox()
         {
             var services = new ServiceCollection();
-            _ = services.AddModule<OutboxTestModule>().WithSqlServerOutbox<OutboxTestModule, OutboxTestDbContext>();
+            _ = services.AddPolochon(p => p.Host<OutboxTestModule>(h => h.WithSqlServerOutbox<OutboxTestDbContext>()));
 
             await using var provider = services.BuildServiceProvider();
             var module = (OutboxTestModule)provider.GetRequiredService<IModularModule>();
@@ -56,9 +56,10 @@ namespace Polochon.Messaging.SqlServer.Tests
                 _ => new SqlServerOutboxOptions { UnknownTypeRetryDelay = TimeSpan.Zero },
             };
 
-            var builder = new ServiceCollection().AddModule<OutboxTestModule>();
+            var services = new ServiceCollection();
 
-            var exception = Assert.Throws<ArgumentOutOfRangeException>(() => builder.WithSqlServerOutbox<OutboxTestModule, OutboxTestDbContext>(options));
+            var exception = Assert.Throws<ArgumentOutOfRangeException>(
+                () => services.AddPolochon(p => p.Host<OutboxTestModule>(h => h.WithSqlServerOutbox<OutboxTestDbContext>(options))));
             Assert.Equal(invalid, exception.ParamName);
         }
 
@@ -79,21 +80,21 @@ namespace Polochon.Messaging.SqlServer.Tests
         }
 
         /// <summary>
-        /// <c>WithSqlServerErrorQueue</c> makes the module's error queue a <see cref="SqlServerErrorQueue{TContext}"/>,
+        /// <c>WithSqlServerPoisonQueue</c> makes the module's error queue a <see cref="SqlServerPoisonQueue{TContext}"/>,
         /// also resolved as its monitor.
         /// </summary>
-        [Fact(DisplayName = "WithSqlServerErrorQueue makes the module's error queue and its monitor the SQL Server error queue")]
+        [Fact(DisplayName = "WithSqlServerPoisonQueue makes the module's error queue and its monitor the SQL Server error queue")]
         public async Task WithSqlServerErrorQueueRegistersErrorQueueAndMonitor()
         {
             var services = new ServiceCollection();
             services.AddLogging();
-            _ = services.AddModule<OutboxTestModule>().WithSqlServerErrorQueue<OutboxTestModule, OutboxTestDbContext>();
+            _ = services.AddPolochon(p => p.Host<OutboxTestModule>(h => h.WithSqlServerPoisonQueue<OutboxTestDbContext>()));
             await using var provider = services.BuildServiceProvider();
             var module = provider.GetServices<IModularModule>().OfType<OutboxTestModule>().Single();
             await module.InitializeAsync();
 
-            var errorQueue = Assert.IsType<SqlServerErrorQueue<OutboxTestDbContext>>(module.GetRequiredService<IErrorQueue>());
-            Assert.Same(errorQueue, module.GetRequiredService<IErrorQueueMonitor>());
+            var errorQueue = Assert.IsType<SqlServerPoisonQueue<OutboxTestDbContext>>(module.GetRequiredService<IPoisonQueue>());
+            Assert.Same(errorQueue, module.GetRequiredService<IPoisonQueueMonitor>());
         }
 
         /// <summary>A module whose context does not map the outbox table fails at initialization, saying how to fix it.</summary>
@@ -102,7 +103,7 @@ namespace Polochon.Messaging.SqlServer.Tests
         {
             var services = new ServiceCollection();
             services.AddLogging();
-            _ = services.AddModule<UnmappedModule>().WithSqlServerOutbox<UnmappedModule, UnmappedDbContext>();
+            _ = services.AddPolochon(p => p.Host<UnmappedModule>(h => h.WithSqlServerOutbox<UnmappedDbContext>()));
             await using var provider = services.BuildServiceProvider();
             var module = provider.GetServices<IModularModule>().OfType<UnmappedModule>().Single();
 
@@ -113,18 +114,18 @@ namespace Polochon.Messaging.SqlServer.Tests
         }
 
         /// <summary>A module whose context does not map the error queue table fails at initialization, saying how to fix it.</summary>
-        [Fact(DisplayName = "WithSqlServerErrorQueue on a context without the error table fails the module's initialization")]
+        [Fact(DisplayName = "WithSqlServerPoisonQueue on a context without the error table fails the module's initialization")]
         public async Task ErrorQueueWithoutMappingFailsAtStartup()
         {
             var services = new ServiceCollection();
             services.AddLogging();
-            _ = services.AddModule<UnmappedModule>().WithSqlServerErrorQueue<UnmappedModule, UnmappedDbContext>();
+            _ = services.AddPolochon(p => p.Host<UnmappedModule>(h => h.WithSqlServerPoisonQueue<UnmappedDbContext>()));
             await using var provider = services.BuildServiceProvider();
             var module = provider.GetServices<IModularModule>().OfType<UnmappedModule>().Single();
 
             var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => module.InitializeAsync());
 
-            Assert.Contains("AddPolochonErrorQueue()", exception.Message, StringComparison.Ordinal);
+            Assert.Contains("AddPolochonPoisonQueue()", exception.Message, StringComparison.Ordinal);
         }
 
         /// <summary>A module without any persistence for the context fails at initialization, saying what to register.</summary>
@@ -133,7 +134,7 @@ namespace Polochon.Messaging.SqlServer.Tests
         {
             var services = new ServiceCollection();
             services.AddLogging();
-            _ = services.AddModule<NoPersistenceModule>().WithSqlServerOutbox<NoPersistenceModule, OutboxTestDbContext>();
+            _ = services.AddPolochon(p => p.Host<NoPersistenceModule>(h => h.WithSqlServerOutbox<OutboxTestDbContext>()));
             await using var provider = services.BuildServiceProvider();
             var module = provider.GetServices<IModularModule>().OfType<NoPersistenceModule>().Single();
 
@@ -148,7 +149,7 @@ namespace Polochon.Messaging.SqlServer.Tests
         {
             var services = new ServiceCollection();
             services.AddLogging();
-            _ = services.AddModule<OutboxTestModule>().WithSqlServerOutbox<OutboxTestModule, OutboxTestDbContext>();
+            _ = services.AddPolochon(p => p.Host<OutboxTestModule>(h => h.WithSqlServerOutbox<OutboxTestDbContext>()));
             await using var provider = services.BuildServiceProvider();
             var module = provider.GetServices<IModularModule>().OfType<OutboxTestModule>().Single();
             await module.InitializeAsync();
@@ -203,7 +204,6 @@ namespace Polochon.Messaging.SqlServer.Tests
             var outbox = new SqlServerOutbox<UnmappedDbContext>(
                 provider.GetRequiredService<IServiceScopeFactory>(),
                 new SqlServerOutboxOptions(),
-                new RecordingErrorQueue(),
                 NullLogger<SqlServerOutbox<UnmappedDbContext>>.Instance);
             await using var context = await provider.GetRequiredService<IDbContextFactory<UnmappedDbContext>>().CreateDbContextAsync();
 
@@ -247,7 +247,6 @@ namespace Polochon.Messaging.SqlServer.Tests
             => new(
                 provider.GetRequiredService<IServiceScopeFactory>(),
                 new SqlServerOutboxOptions(),
-                new RecordingErrorQueue(),
                 NullLogger<SqlServerOutbox<OutboxTestDbContext>>.Instance);
 
         /// <summary>A module whose context maps neither messaging table.</summary>

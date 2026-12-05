@@ -32,7 +32,8 @@ namespace Polochon.Abstractions.Messaging
     /// <remarks>
     /// A message read is leased: other readers do not see it until it is settled, or until the
     /// lease expires (e.g. its reader crashed). A message is never removed except by
-    /// <see cref="CompleteAsync"/>, or from the monitor (<see cref="IOutboxMonitor.AbandonAsync"/>).
+    /// <see cref="CompleteAsync"/>, or moved to the outbox's error queue (<see cref="DeadLetterAsync"/>, or
+    /// <see cref="IOutboxMonitor.AbandonAsync"/> from the monitor).
     /// </remarks>
     public interface IOutboxReader
     {
@@ -60,6 +61,20 @@ namespace Polochon.Abstractions.Messaging
         /// <param name="cancellationToken">The cancellation token.</param>
         /// <returns>A task that completes once the message is given back.</returns>
         ValueTask RetryLaterAsync(OutboxMessage message, TimeSpan delay, IReadOnlyCollection<string> remainingDestinations, CancellationToken cancellationToken);
+
+        /// <summary>
+        /// Moves a message to the outbox's error queue (see <see cref="IOutboxMonitor.ErrorQueue"/>),
+        /// with <paramref name="reason"/> and the modules it is still to be delivered to, then
+        /// removes it from the outbox - atomically for a durable outbox. Used by the event bus once
+        /// a message has used up its delivery attempts; an operator can requeue it from there.
+        /// </summary>
+        /// <param name="message">A message read from this outbox.</param>
+        /// <param name="remainingDestinations">The names of the modules that did not get the message yet; requeueing it delivers it to them only.</param>
+        /// <param name="reason">Why the message could not be relayed.</param>
+        /// <param name="cancellationToken">The cancellation token.</param>
+        /// <returns>A task that completes once the message is in the error queue.</returns>
+        /// <exception cref="Exception">The error queue could not be written to: the message stays in the outbox.</exception>
+        ValueTask DeadLetterAsync(OutboxMessage message, IReadOnlyCollection<string> remainingDestinations, Exception reason, CancellationToken cancellationToken);
     }
 
     /// <summary>

@@ -5,7 +5,7 @@ using Polochon.Messaging.AzureQueue.Proxy;
 namespace Polochon.Messaging.AzureQueue
 {
     /// <summary>
-    /// What an Azure Storage Queue lets a monitor do, shared by the inbox and the error queue: an
+    /// What an Azure Storage Queue lets a monitor do, shared by the inbox and the poison queue: an
     /// approximate count, a peek at the first visible messages only, and taking a message by id
     /// only while it is visible (it must be received to get the pop receipt that deletes it).
     /// </summary>

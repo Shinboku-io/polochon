@@ -8,21 +8,22 @@ using TestModuleType = Polochon.Tests.TestModule.TestModule;
 namespace Polochon.Tests.Modules
 {
     /// <summary>
-    /// Tests for <see cref="Polochon.Modules.ServiceRegister.AddModule{TModule}(Microsoft.Extensions.DependencyInjection.IServiceCollection)"/>.
+    /// Tests for hosting a module (<see cref="PolochonBuilder.Host{TModule}"/>) and for
+    /// <see cref="Polochon.Modules.ServiceRegister"/>.
     /// </summary>
     public sealed class ServiceRegisterTests
     {
         /// <summary>
-        /// Tests that AddModule registers the module as the resolvable IModularModule singleton.
+        /// Tests that Host registers the module as the resolvable IModularModule singleton.
         /// </summary>
         [Fact]
-        public void AddModule_RegistersModuleAsIModularModuleSingleton()
+        public void Host_RegistersModuleAsIModularModuleSingleton()
         {
             // Arrange
             var services = new ServiceCollection();
 
             // Act
-            _ = services.AddModule<TestModuleType>();
+            _ = services.AddPolochon(p => p.Host<TestModuleType>());
             using var provider = services.BuildServiceProvider();
 
             // Assert
@@ -32,19 +33,18 @@ namespace Polochon.Tests.Modules
         }
 
         /// <summary>
-        /// Tests that a callback queued via the returned builder's ConfigureModule is applied to the
+        /// Tests that a callback queued via the hosted module builder's ConfigureModule is applied to the
         /// module's own isolated service collection before it is initialized - this is the seam Polochon
         /// extension packages (e.g. Polochon.Serilog) use to layer configuration onto a module.
         /// </summary>
         [Fact]
-        public async Task AddModule_ConfigureModule_AppliesCallbackToModuleContainer()
+        public async Task Host_ConfigureModule_AppliesCallbackToModuleContainer()
         {
             // Arrange
             var services = new ServiceCollection();
             var marker = new object();
 
-            var builder = services.AddModule<TestModuleType>();
-            _ = builder.ConfigureModule((moduleServices, _, _) => moduleServices.AddSingleton(marker));
+            _ = services.AddPolochon(p => p.Host<TestModuleType>(h => h.ConfigureModule((moduleServices, _, _) => moduleServices.AddSingleton(marker))));
 
             using var provider = services.BuildServiceProvider();
             var module = (TestModuleType)provider.GetRequiredService<IModularModule>();
@@ -62,14 +62,13 @@ namespace Polochon.Tests.Modules
         /// automatically instead of requiring the caller to repeat it.
         /// </summary>
         [Fact]
-        public async Task AddModule_ConfigureModule_ReceivesModuleWithName()
+        public async Task Host_ConfigureModule_ReceivesModuleWithName()
         {
             // Arrange
             var services = new ServiceCollection();
             string? observedName = null;
 
-            var builder = services.AddModule<TestModuleType>();
-            _ = builder.ConfigureModule((_, configuredModule, _) => observedName = configuredModule.Name);
+            _ = services.AddPolochon(p => p.Host<TestModuleType>(h => h.ConfigureModule((_, configuredModule, _) => observedName = configuredModule.Name)));
 
             using var provider = services.BuildServiceProvider();
             var module = (TestModuleType)provider.GetRequiredService<IModularModule>();
@@ -87,15 +86,15 @@ namespace Polochon.Tests.Modules
         /// forwarding the host's feature definitions).
         /// </summary>
         [Fact(DisplayName = "ConfigureModule hands the callback the host's root service provider")]
-        public async Task AddModuleConfigureModuleReceivesHostRootProvider()
+        public async Task HostConfigureModuleReceivesHostRootProvider()
         {
             // Arrange
             var services = new ServiceCollection();
             var hostMarker = new object();
             _ = services.AddSingleton(hostMarker);
 
-            var builder = services.AddModule<TestModuleType>();
-            _ = builder.ConfigureModule((moduleServices, _, hostServices) => moduleServices.AddSingleton(new HostMarker(hostServices.GetRequiredService<object>())));
+            _ = services.AddPolochon(p => p.Host<TestModuleType>(
+                h => h.ConfigureModule((moduleServices, _, hostServices) => moduleServices.AddSingleton(new HostMarker(hostServices.GetRequiredService<object>())))));
 
             using var provider = services.BuildServiceProvider();
             var module = (TestModuleType)provider.GetRequiredService<IModularModule>();
@@ -109,35 +108,40 @@ namespace Polochon.Tests.Modules
 
         /// <summary>
         /// Tests that ConfigureModule returns the same builder instance, so extension methods can chain
-        /// (e.g. AddModule&lt;TModule&gt;().WithSerilog().SomeOtherExtension()).
+        /// (e.g. Host&lt;TModule&gt;(h => h.WithSerilog().SomeOtherExtension())).
         /// </summary>
         [Fact]
         public void ConfigureModule_ReturnsSameBuilderInstance()
         {
             // Arrange
             var services = new ServiceCollection();
-            var builder = services.AddModule<TestModuleType>();
+            IHostedModuleBuilder? builder = null;
+            IHostedModuleBuilder? result = null;
 
             // Act
-            var result = builder.ConfigureModule(static (_, _, _) => { });
+            _ = services.AddPolochon(p => p.Host<TestModuleType>(h =>
+            {
+                builder = h;
+                result = h.ConfigureModule(static (_, _, _) => { });
+            }));
 
             // Assert
+            Assert.NotNull(builder);
             Assert.Same(builder, result);
         }
 
         /// <summary>
-        /// Tests that ConfigureModule, being strongly typed on TModule, hands the callback the actual module instance (not just its Name), so callers can read
+        /// Tests that ConfigureModule hands the callback the actual module instance (not just its Name), so callers can cast it to read
         /// module-specific properties or call module-specific methods on the real, concrete module type.
         /// </summary>
         [Fact]
-        public async Task AddModule_TypedConfigureModule_ReceivesActualModuleInstance()
+        public async Task Host_ConfigureModule_ReceivesActualModuleInstance()
         {
             // Arrange
             var services = new ServiceCollection();
             TestModuleType? observedModule = null;
 
-            var builder = services.AddModule<TestModuleType>();
-            _ = builder.ConfigureModule((IServiceCollection _, TestModuleType module, IServiceProvider _) => observedModule = module);
+            _ = services.AddPolochon(p => p.Host<TestModuleType>(h => h.ConfigureModule((_, module, _) => observedModule = (TestModuleType)module)));
 
             using var provider = services.BuildServiceProvider();
             var module = (TestModuleType)provider.GetRequiredService<IModularModule>();
@@ -161,7 +165,7 @@ namespace Polochon.Tests.Modules
             var services = new ServiceCollection();
             var settings = new SampleOptions { Value = Guid.NewGuid().ToString() };
 
-            _ = services.AddModule<TestModuleType>().WithOptions(settings);
+            _ = services.AddPolochon(p => p.Host<TestModuleType>(h => h.WithOptions(settings)));
 
             using var provider = services.BuildServiceProvider();
             var module = (TestModuleType)provider.GetRequiredService<IModularModule>();

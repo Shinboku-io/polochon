@@ -1,6 +1,6 @@
 # Polochon.Messaging.AzureQueue
 
-Gives a Polochon module a durable inbox and error queue in [Azure Storage Queues](https://learn.microsoft.com/azure/storage/queues/storage-queues-introduction), in place of the default in-memory ones. The integration events other modules publish to it survive restarts, and can be delivered by one process and handled by another.
+Gives a Polochon module a durable inbox and poison queue in [Azure Storage Queues](https://learn.microsoft.com/azure/storage/queues/storage-queues-introduction), in place of the default in-memory ones. The integration events other modules publish to it survive restarts, and can be delivered by one process and handled by another.
 
 ## Install
 
@@ -11,17 +11,19 @@ dotnet add package Polochon.Messaging.AzureQueue
 ## Quick start
 
 ```csharp
-builder.Services.AddModule<SalesModule>()
-    .WithAzureQueueInbox(new PersistentInboxOptions
+builder.Services.AddPolochon(p => p
+    .Declare<SalesModule>(m => m.WithAzureQueueInbox(new PersistentInboxOptions
     {
         QueueEndpoint = "https://myaccount.queue.core.windows.net", // or "UseDevelopmentStorage=true" for Azurite
         InboxQueueName = "sales-inbox",
-        ErrorQueueName = "sales-errors",
-    })
-    .WithInboxProcessing();
+        PoisonQueueName = "sales-poison",
+    }))
+    .Host<SalesModule>(h => h.WithAutoInboxProcessing()));
 ```
 
-`WithAzureQueueInbox` replaces the module's inbox and error queue. `WithInboxProcessing()` (from `Polochon`) reads the inbox in this process; leave it out where another process handles the module's events.
+`WithAzureQueueInbox` ends the module's declaration: it replaces the module's inbox and poison queue in every process that knows the module. `WithAutoInboxProcessing()` (from `Polochon`) reads the inbox where the module is hosted; leave it out where another process handles the module's events. Polochon never creates the queues: they must exist.
+
+A local module (hosted, not declared) can take the same inbox with `p.Host<SalesModule>(h => h.WithAzureQueueInbox(options))`. See the repository's README, "Declaring and hosting modules", for the full rules.
 
 ## Authentication
 
@@ -36,7 +38,7 @@ Queues are reached with a `DefaultAzureCredential` that follows the `AZURE_TOKEN
 | Long handling | The message stays invisible for `VisibilityTimeout`, renewed every half of it, so no other reader receives it meanwhile. |
 | Process stops | The message becomes visible again once its visibility timeout expires. |
 | Unknown type | The message stays in the queue, with a warning, until a process that knows its type receives it (e.g. during a rolling deployment). |
-| Invalid | An unreadable envelope, a type that is not an integration event, or a handler rejecting it as poison: the message is written to the error queue, then deleted. If the error queue fails, it stays. |
+| Invalid | An unreadable envelope, a type that is not an integration event, or a handler rejecting it as poison: the message is written to the poison queue, then deleted. If the poison queue fails, it stays. |
 
 ## Options
 
@@ -44,7 +46,7 @@ Queues are reached with a `DefaultAzureCredential` that follows the `AZURE_TOKEN
 |---|---|---|
 | `QueueEndpoint` | required | The queue service endpoint, or `UseDevelopmentStorage=true`. |
 | `InboxQueueName` | required | The module's inbox queue. |
-| `ErrorQueueName` | `error-queue` | The module's error queue. |
+| `PoisonQueueName` | `error-queue` | The module's poison queue. |
 | `VisibilityTimeout` | 1 minute | How long a received message stays invisible to other readers. 1 second to 7 days. |
 | `RetryDelay` | 30 minutes | How long a message whose handling failed stays hidden. 1 second to 7 days. |
 | `DequeueCountWarningThreshold` | 5 | The dequeue count above which receiving a message logs a warning. Never removes it. |
@@ -52,17 +54,17 @@ Queues are reached with a `DefaultAzureCredential` that follows the `AZURE_TOKEN
 
 ## Monitoring
 
-`IInboxMonitor` and `IErrorQueueMonitor` are limited by what Azure Storage Queues offer (`QueueMonitorCapabilities.None`): an approximate count, the first 32 visible messages with no paging, and abandoning, deleting or requeueing a message only while it is visible. Requeueing rebuilds the failed integration event and writes it to the module's inbox again.
+`IInboxMonitor` and `IPoisonQueueMonitor` are limited by what Azure Storage Queues offer (`QueueMonitorCapabilities.None`): an approximate count, the first 32 visible messages with no paging, and abandoning, deleting or requeueing a message only while it is visible. Requeueing rebuilds the failed integration event and writes it to the module's inbox again.
 
 ## Relaying from other processes
 
-A process that runs the event bus but does not host the module registers it as an inbox facade with the same options, so the events it relays reach the module's queue:
+A process that runs the event bus but does not host the module declares it with the same options, without hosting it: the module is a facade there, so the events it relays reach the module's queue, while its commands and queries are refused:
 
 ```csharp
-builder.Services.AddInboxFacade<SalesModule>()
-    .WithAzureQueueInbox(salesInboxOptions);
+builder.Services.AddPolochon(p => p
+    .Declare<SalesModule>(m => m.WithAzureQueueInbox(salesInboxOptions)));
 ```
 
-To keep invalid messages in SQL Server instead, register `WithSqlServerErrorQueue` (from `Polochon.Messaging.SqlServer`) after `WithAzureQueueInbox`.
+To keep invalid messages in SQL Server instead, register `WithSqlServerPoisonQueue` (from `Polochon.Messaging.SqlServer`) after `WithAzureQueueInbox`.
 
 See the [repository's README](https://github.com/Shinboku-io/polochon#readme) for the whole message lifecycle.

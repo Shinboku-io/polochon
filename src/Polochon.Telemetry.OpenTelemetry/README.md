@@ -24,14 +24,13 @@ using Polochon.Telemetry.OpenTelemetry;
 
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddPolochon()
+builder.Services.AddPolochon(p => p
+        .Host<InventoryModule>(h => h.WithOpenTelemetry()))
     .WithOpenTelemetry(telemetry => telemetry.ServiceName = builder.Environment.ApplicationName);
-
-builder.Services.AddInventory().WithOpenTelemetry();
 ```
 
 - **Traces and metrics:** the host-level `WithOpenTelemetry()` collects every module's (`Polochon.Modules.*`) with no module-level call.
-- **Logs:** each module has its own logger factory. The module-level `WithOpenTelemetry()` sends the module's logs through the host's pipeline, each entry tagged `polochon.module`. Without it, the host exports only its own logs.
+- **Logs:** each module has its own logger factory. The module-level `WithOpenTelemetry()`, on the module's host builder (`p.Host<T>(h => ...)`) or declaration, sends the module's logs through the host's pipeline, each entry tagged `polochon.module`. Without it, the host exports only its own logs.
 - **Export:** nothing leaves the process until an exporter is configured. See the samples below.
 
 ## Samples
@@ -57,7 +56,7 @@ When `OTEL_EXPORTER_OTLP_ENDPOINT` is set, OTLP export turns on for every signal
 ```csharp
 builder.Services.AddPolochon().WithOpenTelemetry(telemetry =>
 {
-    telemetry.ServiceName = "school-inventory";
+    telemetry.ServiceName = "inventory-service";
     telemetry.OtlpEndpoint = new Uri("http://otel-collector:4318");
     telemetry.OtlpProtocol = OtlpExportProtocol.HttpProtobuf;
 });
@@ -82,7 +81,8 @@ A trace that started upstream keeps its caller's sampling decision, so a request
 A module can log through Serilog and still export through OpenTelemetry, in either order:
 
 ```csharp
-builder.Services.AddInventory().WithSerilog().WithOpenTelemetry();
+builder.Services.AddPolochon(p => p.Host<InventoryModule>(h => h.WithSerilog().WithOpenTelemetry()))
+    .WithOpenTelemetry();
 ```
 
 `WithSerilog()` hands every event to the module's other logging providers, which includes the OpenTelemetry one. Each entry is exported once.

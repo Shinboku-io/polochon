@@ -15,7 +15,7 @@ namespace Polochon.Tests.Messaging
     public sealed class MemoryInboxTests
     {
         private readonly FakeTimeProvider time = new();
-        private readonly MemoryErrorQueue errorQueue = new(NullLogger<MemoryErrorQueue>.Instance);
+        private readonly MemoryPoisonQueue errorQueue = new(NullLogger<MemoryPoisonQueue>.Instance);
 
         /// <summary>The in-memory inbox keeps the event itself: every event is valid for it.</summary>
         [Fact(DisplayName = "Every event is valid for the in-memory inbox")]
@@ -172,7 +172,7 @@ namespace Polochon.Tests.Messaging
         public void InvalidOptionsAreRejected()
         {
             _ = Assert.Throws<ArgumentOutOfRangeException>(() => new MemoryInbox(errorQueue, new MemoryMessagingOptions { InboxRetryDelay = TimeSpan.Zero }));
-            _ = Assert.Throws<ArgumentOutOfRangeException>(() => new MemoryOutbox(errorQueue, new MemoryMessagingOptions { LeaseDuration = TimeSpan.Zero }));
+            _ = Assert.Throws<ArgumentOutOfRangeException>(() => new MemoryOutbox(new MemoryMessagingOptions { LeaseDuration = TimeSpan.Zero }));
         }
 
         private static async Task<List<InboxMessage>> ReceiveAllAsync(MemoryInbox inbox)
@@ -189,7 +189,7 @@ namespace Polochon.Tests.Messaging
         private MemoryInbox CreateInbox() => new(errorQueue, new MemoryMessagingOptions(), timeProvider: time);
 
         /// <summary>An error queue that is always down.</summary>
-        private sealed class FailingErrorQueue : IErrorQueue
+        private sealed class FailingErrorQueue : IPoisonQueue
         {
             public ValueTask PublishFailedMessageAsync(IIntegrationEvent message, Exception exception, CancellationToken cancellationToken)
                 => throw new InvalidOperationException("Error queue down.");

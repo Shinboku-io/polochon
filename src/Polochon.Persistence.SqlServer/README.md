@@ -24,9 +24,11 @@ protected override void ConfigureAdditionalServices(IServiceCollection services)
 The host then points it at SQL Server:
 
 ```csharp
-builder.Services.AddModule<OrdersModule>()
-    .WithSqlServer<OrdersModule, OrdersDbContext>(builder.Configuration.GetConnectionString("Orders")!);
+builder.Services.AddPolochon(p => p
+    .Host<OrdersModule>(h => h.WithSqlServer<OrdersDbContext>(builder.Configuration.GetConnectionString("Orders")!)));
 ```
+
+Here `OrdersModule` is a local module (hosted, not declared). A declared module gets its database on its declaration instead, after its durable inbox, so every process that knows the module applies it: `p.Declare<OrdersModule>(m => m.WithAzureQueueInbox(options).WithSqlServer<OrdersDbContext>(connectionString))`. See the repository's README, "Declaring and hosting modules", for the full rules.
 
 `WithSqlServer` runs after the module's own `ConfigureAdditionalServices`, so it always wins. It replaces the module's context registrations, which assumes one `DbContext` type per module.
 
@@ -35,10 +37,10 @@ builder.Services.AddModule<OrdersModule>()
 The other overload resolves the connection string from the module's services each time a context is created, e.g. from configuration or a per-tenant resolver:
 
 ```csharp
-builder.Services.AddModule<OrdersModule>()
-    .WithSqlServer<OrdersModule, OrdersDbContext>(
+builder.Services.AddPolochon(p => p
+    .Host<OrdersModule>(h => h.WithSqlServer<OrdersDbContext>(
         services => services.GetRequiredService<ITenantConnectionStrings>().For("orders"),
-        sqlServer => sqlServer.EnableRetryOnFailure());
+        sqlServer => sqlServer.EnableRetryOnFailure())));
 ```
 
 The factory it registers is scoped (EF Core's default is singleton), so the callback may depend on scoped services.
@@ -49,6 +51,6 @@ Both overloads take an optional `Action<SqlServerDbContextOptionsBuilder>` for S
 
 ## Related packages
 
-- `Polochon.Messaging.SqlServer` maps a durable, transactional outbox and error queue into the same `DbContext`.
+- `Polochon.Messaging.SqlServer` maps a durable, transactional outbox, its error queue and a poison queue into the same `DbContext`.
 
 See the [repository's README](https://github.com/Shinboku-io/polochon#readme) for the unit of work and repositories built on that context.

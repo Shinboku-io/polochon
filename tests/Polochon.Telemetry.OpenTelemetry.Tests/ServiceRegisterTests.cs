@@ -7,7 +7,6 @@ using OpenTelemetry.Metrics;
 using OpenTelemetry.Trace;
 using Polochon.Abstractions.Modules;
 using Polochon.Abstractions.Telemetry;
-using Polochon.Modules;
 using Polochon.Serilog;
 using Xunit;
 
@@ -109,8 +108,9 @@ namespace Polochon.Telemetry.OpenTelemetry.Tests
         {
             // Arrange
             var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
-            _ = builder.Services.WithOpenTelemetry(options => options.EnableLogging = false);
-            _ = builder.Services.AddModule<FakeModule>().WithOpenTelemetry();
+            _ = builder.Services
+                .AddPolochon(p => p.Host<FakeModule>(h => h.WithOpenTelemetry()))
+                .WithOpenTelemetry(options => options.EnableLogging = false);
             using var host = builder.Build();
             var module = (FakeModule)host.Services.GetRequiredService<IModularModule>();
 
@@ -161,11 +161,10 @@ namespace Polochon.Telemetry.OpenTelemetry.Tests
             Assert.IsType<ArgumentOutOfRangeException>(exception);
         }
 
-        private static async Task<IHost> StartHostAsync(Action<TelemetryOptions> configureTelemetry, Action<IModularModuleBuilder<FakeModule>> configureModule)
+        private static async Task<IHost> StartHostAsync(Action<TelemetryOptions> configureTelemetry, Action<IHostedModuleBuilder> configureModule)
         {
             var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
-            _ = builder.Services.AddPolochon().WithOpenTelemetry(configureTelemetry);
-            configureModule(builder.Services.AddModule<FakeModule>());
+            _ = builder.Services.AddPolochon(p => p.Host<FakeModule>(configureModule)).WithOpenTelemetry(configureTelemetry);
 
             var host = builder.Build();
             await host.StartAsync(TestContext.Current.CancellationToken);

@@ -13,16 +13,16 @@ namespace Polochon.Messaging
     /// A message whose handling failed (<see cref="InboxMessage.RetryLaterAsync"/>) goes to the end
     /// of the queue, readable again after <see cref="MemoryMessagingOptions.InboxRetryDelay"/>; it
     /// is never dropped, except from the monitor (<see cref="AbandonAsync"/>, which moves it to the
-    /// error queue). The monitor sees every message, readable or waiting. A message dead-lettered
-    /// is written to the module's error queue first, and stays in the inbox if that fails.
+    /// poison queue). The monitor sees every message, readable or waiting. A message dead-lettered
+    /// is written to the module's poison queue first, and stays in the inbox if that fails.
     /// </remarks>
     internal sealed class MemoryInbox : IInbox, IInboxMonitor
     {
         private readonly MemoryQueue<IIntegrationEvent> queue;
-        private readonly IErrorQueue errorQueue;
+        private readonly IPoisonQueue errorQueue;
         private readonly MemoryMessagingOptions options;
 
-        public MemoryInbox(IErrorQueue errorQueue, MemoryMessagingOptions options, IModuleTelemetry? telemetry = null, TimeProvider? timeProvider = null)
+        public MemoryInbox(IPoisonQueue errorQueue, MemoryMessagingOptions options, IModuleTelemetry? telemetry = null, TimeProvider? timeProvider = null)
         {
             ArgumentNullException.ThrowIfNull(errorQueue);
             ArgumentNullException.ThrowIfNull(options);
@@ -105,7 +105,7 @@ namespace Polochon.Messaging
                 return false;
             }
 
-            // Written to the error queue first: if that fails, the message stays in the inbox.
+            // Written to the poison queue first: if that fails, the message stays in the inbox.
             await errorQueue.PublishFailedMessageAsync(entry.Item, MemoryMonitoring.Abandoned("inbox", reason), cancellationToken);
             return queue.Remove(entry);
         }
@@ -137,7 +137,7 @@ namespace Polochon.Messaging
                 ArgumentNullException.ThrowIfNull(reason);
                 ThrowIfSettled();
 
-                // Throws if the error queue fails: left unsettled, the message is released, not removed.
+                // Throws if the poison queue fails: left unsettled, the message is released, not removed.
                 await inbox.errorQueue.PublishFailedMessageAsync(Message, reason, cancellationToken);
                 Settle();
                 _ = inbox.queue.Complete(entry, leaseId);

@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The catalog module: its domain, handlers and database. Hosts reach it through Shop.Contracts and
+    the DeclareCatalog/HostCatalog extensions only; everything else stays internal.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="../Shop.Contracts/Shop.Contracts.csproj" />
+    <ProjectReference Include="../../../src/Polochon/Polochon.csproj" />
+    <ProjectReference Include="../../../src/Polochon.Persistence.SqlServer/Polochon.Persistence.SqlServer.csproj" />
+    <ProjectReference Include="../../../src/Polochon.Messaging.SqlServer/Polochon.Messaging.SqlServer.csproj" />
+    <ProjectReference Include="../../../src/Polochon.Messaging.AzureQueue/Polochon.Messaging.AzureQueue.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" />
+  </ItemGroup>
+</Project>

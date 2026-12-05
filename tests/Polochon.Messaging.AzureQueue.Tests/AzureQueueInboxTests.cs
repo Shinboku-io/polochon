@@ -20,12 +20,12 @@ namespace Polochon.Messaging.AzureQueue.Tests
 
         private readonly FakeTimeProvider time = new();
         private readonly FakeQueueClientProxyFactory factory;
-        private readonly AzureQueueErrorQueue errorQueue;
+        private readonly AzureQueuePoisonQueue errorQueue;
         private readonly PersistentInboxOptions options = new()
         {
             QueueEndpoint = "https://fake.queue.core.windows.net",
             InboxQueueName = "inbox",
-            ErrorQueueName = "errors",
+            PoisonQueueName = "errors",
             VisibilityTimeout = VisibilityTimeout,
         };
 
@@ -33,12 +33,12 @@ namespace Polochon.Messaging.AzureQueue.Tests
         public AzureQueueInboxTests()
         {
             factory = new FakeQueueClientProxyFactory(time);
-            errorQueue = new AzureQueueErrorQueue(factory, options, NullLogger<AzureQueueErrorQueue>.Instance);
+            errorQueue = new AzureQueuePoisonQueue(factory, options, NullLogger<AzureQueuePoisonQueue>.Instance);
         }
 
         private FakeQueueClientProxy InboxQueue => factory.GetProxy(options.InboxQueueName);
 
-        private FakeQueueClientProxy ErrorQueue => factory.GetProxy(options.ErrorQueueName);
+        private FakeQueueClientProxy ErrorQueue => factory.GetProxy(options.PoisonQueueName);
 
         /// <summary>A published message is read back as an equal event, and deleted once the reader moves on.</summary>
         [Fact(DisplayName = "ReadAllMessagesAsync round-trips a message and deletes it")]
@@ -315,7 +315,7 @@ namespace Polochon.Messaging.AzureQueue.Tests
             Assert.Empty(ErrorQueue.SentMessages);
         }
 
-        /// <summary>The <see cref="IErrorQueue"/> side writes the event's payload and the exception.</summary>
+        /// <summary>The <see cref="IPoisonQueue"/> side writes the event's payload and the exception.</summary>
         [Fact(DisplayName = "PublishFailedMessageAsync writes the payload and the exception to the error queue")]
         public async Task PublishFailedMessageAsyncWritesToErrorQueue()
         {
@@ -328,7 +328,7 @@ namespace Polochon.Messaging.AzureQueue.Tests
             Assert.Contains("handler blew up", sent, StringComparison.Ordinal);
         }
 
-        /// <summary>The <see cref="IErrorQueue"/> side throws when the error queue fails, instead of swallowing it.</summary>
+        /// <summary>The <see cref="IPoisonQueue"/> side throws when the error queue fails, instead of swallowing it.</summary>
         [Fact(DisplayName = "PublishFailedMessageAsync throws when the error queue fails")]
         public async Task PublishFailedMessageAsyncThrowsWhenErrorQueueFails()
         {
@@ -555,7 +555,7 @@ namespace Polochon.Messaging.AzureQueue.Tests
         {
             var queue = new FakeQueueClientProxyFactory();
             var scratch = new PersistentInboxOptions { QueueEndpoint = "e", InboxQueueName = "scratch" };
-            var serializer = new AzureQueueInbox(queue, scratch, new AzureQueueErrorQueue(queue, scratch, NullLogger<AzureQueueErrorQueue>.Instance), NullLogger<AzureQueueInbox>.Instance);
+            var serializer = new AzureQueueInbox(queue, scratch, new AzureQueuePoisonQueue(queue, scratch, NullLogger<AzureQueuePoisonQueue>.Instance), NullLogger<AzureQueueInbox>.Instance);
             serializer.PublishMessageAsync(message, CancellationToken.None).AsTask().GetAwaiter().GetResult();
             return queue.GetProxy("scratch").SentMessages[0];
         }

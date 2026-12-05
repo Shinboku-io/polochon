@@ -52,13 +52,16 @@ namespace Polochon.Mediation
             _ = services.AddSingleton<IInboxWriter>(sp => sp.GetRequiredService<IInbox>());
             _ = services.AddSingleton<IInboxReader>(sp => sp.GetRequiredService<IInbox>());
             _ = services.AddSingleton<InboxSignal>();
-            _ = services.AddSingleton<IErrorQueue, MemoryErrorQueue>();
+            _ = services.AddSingleton<IPoisonQueue, MemoryPoisonQueue>();
             services.TryAddSingleton(new MemoryMessagingOptions());
 
             // Monitors are the queues themselves: whichever provider replaced the default one must implement it.
             _ = services.AddSingleton(sp => Monitor<IOutboxMonitor>(sp.GetRequiredService<IOutbox>()));
             _ = services.AddSingleton(sp => Monitor<IInboxMonitor>(sp.GetRequiredService<IInbox>()));
-            _ = services.AddSingleton(sp => Monitor<IErrorQueueMonitor>(sp.GetRequiredService<IErrorQueue>()));
+            _ = services.AddSingleton(sp => Monitor<IPoisonQueueMonitor>(sp.GetRequiredService<IPoisonQueue>()));
+
+            // An outbox's error queue comes with it: whichever outbox the module ends up with.
+            _ = services.AddSingleton(sp => sp.GetRequiredService<IOutboxMonitor>().ErrorQueue);
 
             return services;
         }

@@ -1,6 +1,6 @@
 # Shinboku Polochon
 
-Open source .NET kernel for building modular monoliths: a CQRS mediator, isolated per-module DI containers, and pluggable cross-cutting concerns (logging today, more to come).
+Open source .NET kernel for building modular monoliths: a CQRS mediator, isolated per-module DI containers, durable messaging between modules, and pluggable cross-cutting concerns (logging, telemetry, feature flags, validation).
 
 - Hosted publicly on GitHub at `https://github.com/Shinboku-io/polochon.git`.
 - Published as `Polochon.*` NuGet packages, each with a build for **.NET 10** (`net10.0`) and **.NET 11** (`net11.0`). A package's framework dependencies (`Microsoft.Extensions.*`, EF Core) follow the consumer's framework: `[10.0.x, 11.0.0)` on .NET 10, `[11.0.x, 12.0.0)` on .NET 11, so later servicing releases apply without a Polochon release.
@@ -12,15 +12,18 @@ Open source .NET kernel for building modular monoliths: a CQRS mediator, isolate
 
 | Package | What it's for |
 |---|---|
-| `Polochon` | The core kernel: the `IPolochonDispatcher` mediator, `ModuleBase` (isolated per-module DI container), module registration (`AddModule<TModule>()`), base logging, per-module telemetry (traces and metrics of every command and query), module feature flags (`WithFeatureManagement()`), and the EF Core `UnitOfWork<TContext>`/`GenericRepository<T, TIdentifier>` persistence layer. |
-| `Polochon.Abstractions` | Shared contracts with no implementation: the CQRS interfaces (`IQuery`, `ICommand`, handlers, ...), the module interfaces (`IModularModule`, `IModularModuleBuilder<TModule>`), and the domain-modeling base types (`Entity<TIdentifier>`, `ValueObject`, `IDomainEvent`/`IIntegrationEvent`). Reference this from a module's application/domain layer if it shouldn't depend on the kernel implementation. |
+| `Polochon` | The core kernel: the `IPolochonDispatcher` mediator, `ModuleBase` (isolated per-module DI container), module registration (`AddPolochon(p => ...)`), the event bus and inbox processing, base logging, per-module telemetry (traces and metrics of every command and query), module feature flags (`WithFeatureManagement()`), and the EF Core `UnitOfWork<TContext>`/`GenericRepository<T, TIdentifier>` persistence layer. |
+| `Polochon.Abstractions` | Shared contracts with no implementation: the CQRS interfaces (`IQuery`, `ICommand`, handlers, ...), the module interfaces (`IModularModule` and the module builders), the messaging and queue-monitoring interfaces, and the domain-modeling base types (`Entity<TIdentifier>`, `ValueObject`, `IDomainEvent`/`IIntegrationEvent`). Reference this from a module's application/domain layer if it shouldn't depend on the kernel implementation. |
+| `Polochon.Messaging.AzureQueue` | A durable inbox (and poison queue) for a module, in Azure Storage Queues: what other processes deliver its events to. |
+| `Polochon.Messaging.SqlServer` | A durable, transactional outbox (and its error queue) for a module, in its own SQL Server database: integration events are saved with the module's changes and relayed at least once. Also a SQL Server poison queue. |
+| `Polochon.Persistence.SqlServer` | Swaps a module's default EF Core provider for SQL Server. |
 | `Polochon.FeatureManagement.Azure` | Makes an Azure App Configuration store the source of the host's feature flags (endpoint, identity, labels, refresh, Key Vault) - host-level only, so none of that plumbing reaches modules. |
 | `Polochon.Telemetry.OpenTelemetry` | Exports the host's and every module's traces, metrics and logs through OpenTelemetry (OTLP, e.g. to the .NET Aspire dashboard or a collector, and console). |
 | `Polochon.Telemetry.AzureMonitor` | Adds Azure Monitor (Application Insights) as an exporter of that OpenTelemetry pipeline. |
 | `Polochon.Serilog` | Swaps Polochon's default console logging for Serilog - at the host level, or independently per module. |
-| `Polochon.Persistence.SqlServer` | Swaps a module's default EF Core provider for SQL Server - module-level only, since (unlike logging) there's no host-level persistence default to swap. |
-| `Polochon.Messaging.SqlServer` | Swaps a module's in-memory outbox for a durable, transactional one in its own SQL Server database: integration events are saved with the module's changes and relayed at least once. |
 | `Polochon.Validation.FluentValidation` | Runs a module's FluentValidation validators as Polochon message validators, reporting the first failure as a `ResultCode`. |
+
+Working samples, from a monolith to one process per module, are in [`samples/`](samples/README.md).
 
 ## Quickstart
 
@@ -30,17 +33,7 @@ Open source .NET kernel for building modular monoliths: a CQRS mediator, isolate
 dotnet add package Polochon
 ```
 
-### 2. Wire up the host
-
-```csharp
-var builder = WebApplication.CreateBuilder(args); // or Host.CreateApplicationBuilder(args)
-
-builder.Services.AddPolochon();
-```
-
-`AddPolochon()` registers the host-level `IPolochonDispatcher` (it routes every query/command to whichever registered module can handle it) and Polochon's base logging pipeline (a console provider via `Microsoft.Extensions.Logging`), so logging works out of the box with no further setup.
-
-### 3. Define a query (or command) and its handler
+### 2. Define a query (or command) and its handler
 
 ```csharp
 using Polochon.Abstractions.CQRS;
@@ -67,7 +60,7 @@ public sealed class EchoQueryHandler : IQueryHandler<EchoQuery, EchoResult>
 
 Commands follow the same shape with `ICommand`/`ICommand<TResponse>` and `ICommandHandler<>`/`ICommandHandler<,>`. Every command has a result: `ICommand` and `ICommandHandler<TCommand>` are aliases of `ICommand<CommandResult>` and `ICommandHandler<TCommand, CommandResult>`. A `ResultCode` of zero or more reports a success (`ResultCode.Ok`, or a business success code returned with `CommandResult.Success(code)`), a negative one a failure; a failure raised by a validator carries every validation error in `CommandResult.Errors`. Fire-and-forget events use `INotification`/`INotificationHandler<>` and are published through `INotificationPublisher` - unlike a query or command, a notification may have zero, one, or many handlers, and publishing to zero is a normal no-op, not a failure.
 
-### 4. Create a module
+### 3. Create a module
 
 Each module owns a fully isolated `IServiceCollection`/`IServiceProvider` - nothing outside the module (not even the host) can see or resolve its internal services directly.
 
@@ -83,32 +76,32 @@ internal sealed class GreetingModule : ModuleBase
 }
 ```
 
-The assembly passed to the base constructor is scanned (by reflection, once, at startup) for `IQueryHandler<,>`, `ICommandHandler<>`/`ICommandHandler<,>`, `INotificationHandler<>` and `IMessageValidator<,>` implementations, which are wired up automatically - no manual registration needed for handlers.
+The assembly passed to the base constructor is scanned (by reflection, once, at startup) for `IQueryHandler<,>`, `ICommandHandler<>`/`ICommandHandler<,>`, `INotificationHandler<>` and `IMessageValidator<,>` implementations, which are wired up automatically - no manual registration needed for handlers. A module registers its own services by overriding `ConfigureAdditionalServices`.
 
-### 5. Register the module
+### 4. Register the module
 
 ```csharp
-using Microsoft.Extensions.DependencyInjection;
-using Polochon.Abstractions.Modules;
-using Polochon.Modules;
+var builder = WebApplication.CreateBuilder(args); // or Host.CreateApplicationBuilder(args)
 
-public static class ServiceRegister
+builder.Services.AddPolochon(p => p.Host<GreetingModule>());
+```
+
+`AddPolochon` registers the host-level `IPolochonDispatcher` (it routes every query/command to whichever module can handle it), the event bus, and Polochon's base logging pipeline (a console provider via `Microsoft.Extensions.Logging`). It is called once per host, and describes every module the host knows: see [Declaring and hosting modules](#declaring-and-hosting-modules).
+
+A module type is usually `internal`. Its assembly then exposes a public extension method naming it, which keeps the type out of the host's view:
+
+```csharp
+public static class GreetingRegistration
 {
-    public static IModularModuleBuilder<IModularModule> AddGreeting(this IServiceCollection services)
-        => services.AddModule<GreetingModule>();
+    public static PolochonBuilder HostGreeting(this PolochonBuilder polochon, Action<IHostedModuleBuilder>? configure = null)
+        => polochon.Host<GreetingModule>(configure);
 }
-```
 
-```csharp
 // Program.cs
-builder.Services.AddGreeting();
+builder.Services.AddPolochon(p => p.HostGreeting());
 ```
 
-A domain-specific wrapper like `AddGreeting()` above is optional but conventional - it's what shows up in `Program.cs`, and it keeps `AddModule<GreetingModule>()` (and the concrete `GreetingModule` type, which can stay `internal`) out of the host's direct view.
-
-> `services.AddModule<GreetingModule>()` itself returns the strongly-typed `IModularModuleBuilder<GreetingModule>`. `AddGreeting()` above widens that to `IModularModuleBuilder<IModularModule>` (the covariant conversion is implicit, no cast needed) because `GreetingModule` is `internal` - a `public` method can't return a type parameterized by an internal type. If your module type is `public`, your wrapper can return `IModularModuleBuilder<TModule>` directly instead, and callers get the concrete module type back from `ConfigureModule` (see below).
-
-### 6. Send a query from anywhere in the host
+### 5. Send a query from anywhere in the host
 
 ```csharp
 public sealed class GreetingEndpoint
@@ -125,7 +118,90 @@ public sealed class GreetingEndpoint
 }
 ```
 
-`IPolochonDispatcher` (registered by `AddPolochon()`) finds the module that can handle the query and routes to it - callers never need to know, or reference, which module owns a given query or command.
+`IPolochonDispatcher` finds the module that can handle the query and routes to it - callers never need to know, or reference, which module owns a given query or command.
+
+## Declaring and hosting modules
+
+Modules talk to each other through integration events (see [Persistence](#persistence-unit-of-work-domain-and-integration-events)): a module writes them to its **outbox**, the **event bus** relays them to the **inbox** of every module handling them, and each module processes its inbox. In one process, all of this can live in memory. Split over several processes, each process must know where every module's inbox and outbox are. `AddPolochon(p => ...)` describes it with two verbs:
+
+- `p.Declare<TModule>(m => ...)` describes a module and its **durable infrastructure**: its inbox, outbox, queues and database. Every process that knows the module applies the declaration. It ends by choosing the module's durable inbox (`m.WithAzureQueueInbox(options)`, or `m.WithDurableInbox(...)` for an inbox of your own), since other processes reach the module through it.
+- `p.Host<TModule>(h => ...)` **runs** the module in this process, with what applies only where it runs: `WithAutoInboxProcessing`, `WithOptions`, `WithFeatureManagement`, `ConfigureModule`.
+
+```csharp
+// Shared by every host, e.g. in a project of its own:
+public static PolochonBuilder AddShopModules(this PolochonBuilder p, ShopSettings settings)
+    => p
+        .Declare<CatalogModule>(m => m
+            .WithAzureQueueInbox(settings.CatalogInbox)
+            .WithSqlServer<CatalogDbContext>(settings.CatalogDatabase)
+            .WithSqlServerOutbox<CatalogDbContext>()
+            .WithSqlServerPoisonQueue<CatalogDbContext>())
+        .Declare<OrdersModule>(m => m
+            .WithAzureQueueInbox(settings.OrdersInbox)
+            .WithSqlServer<OrdersDbContext>(settings.OrdersDatabase)
+            .WithSqlServerOutbox<OrdersDbContext>()
+            .WithSqlServerPoisonQueue<OrdersDbContext>());
+
+// The catalog's host:
+builder.Services.AddPolochon(p => p
+    .AddShopModules(settings)
+    .Host<CatalogModule>(h => h.WithAutoInboxProcessing()));
+```
+
+**Every host MUST know every module**, as a module it runs or as a facade. Write the declarations once, in an extension method on `PolochonBuilder`, and call it from every host. An event bus delivers a new message to the modules it knows that handle the event: a module it does not know is not a destination, and never gets that event. (A message already retried for a module keeps it: an event bus that does not know that module retries the message for it, logging an error, until one that knows it relays it.)
+
+### Three kinds of module
+
+| Declared | Hosted | The module is | In this process |
+|---|---|---|---|
+| Yes | Yes | **hosted** | It runs, with its declaration's infrastructure. |
+| Yes | No | a **facade** | It doesn't run. The event bus delivers the events it handles to its inbox; its commands and queries are refused, naming the module. |
+| No | Yes | **local** | It runs, known to this process only, with any infrastructure (in memory by default), configured on its host builder. |
+
+### What a facade is
+
+A facade is how a process knows a module it doesn't run. It knows which integration events the module handles from the handlers declared in the module's assemblies, without building them: none of its handlers, `ConfigureAdditionalServices` or `OnInitializedAsync` run, so its services and configuration are not needed here (its constructor's dependencies still are). Only its declaration runs: its inbox, so the event bus delivers to it like to any other module, completing an outbox message once every destination has it and retrying a failed write for that destination only; and its outbox, so an event bus host can relay what the module, running elsewhere, wrote to a durable outbox. A facade's queues can still be administered (see [Message lifecycle](#message-lifecycle-outbox-event-bus-inbox)).
+
+### Three deployment patterns
+
+1. **Monolith.** One process hosts every module and runs the event bus. The modules can be local (`p.Host<T>()` alone): in-memory queues, nothing to declare. Declare them only to make their queues durable. See [`samples/Monolith`](samples/Monolith/README.md).
+2. **Web host and jobs, each with an event bus.** The web host hosts some modules; each job hosts the module it processes. Every process declares every module and runs the event bus, relaying every module's durable outbox, its facades' included: several processes read the same outbox safely, since a message is leased while it is delivered.
+3. **Web host, event bus host and jobs.** The web host and the jobs run their modules `WithoutEventBus()`. One event bus host hosts no module at all: every module is a facade there, and its event bus relays every module's durable outbox. Deploy it first when a module is added: until it knows the module, the events it relays do not go to it. See [`samples/Microservices`](samples/Microservices/README.md) and [`samples/ConsoleDrain`](samples/ConsoleDrain/README.md).
+
+### Checks
+
+When `AddPolochon` runs:
+
+- `AddPolochon` is called once per host; a module is declared once and hosted once.
+- A local module needs a self-contained host: one that runs the event bus and knows no facade. Other processes would not know it.
+
+When the host starts, a module fails, naming itself, when:
+
+- it is declared and its host's callbacks replace a queue its declaration set: configure infrastructure in `Declare`, which every process applies;
+- it is declared and its inbox or its poison queue is the in-memory one. A custom durable inbox (`WithDurableInbox`) needs a durable poison queue too, e.g. `WithSqlServerPoisonQueue`;
+- its host runs `WithoutEventBus()` and its outbox is the in-memory one, which the process relaying it could not read;
+- two modules have the same name.
+
+### Inbox processing
+
+A module's inbox is processed either automatically or on request:
+
+- **Automatically**: `h.WithAutoInboxProcessing()` reads it until the process stops, on a clock (`InboxProcessingMode.Polling`, the default), or only when this process delivers to it (`InboxProcessingMode.InProcess`, for a monolith):
+
+  ```csharp
+  p.Host<OrdersModule>(h => h.WithAutoInboxProcessing(new InboxProcessingOptions
+  {
+      Mode = InboxProcessingMode.InProcess,
+      IdleSweep = TimeSpan.FromMinutes(5),
+  }));
+  ```
+
+- **On request**, for a host started when the inbox has messages (e.g. an Azure Container Apps job scaled by KEDA on the queue):
+  - `host.RunInboxDrainAsync()` is the whole program of such a job: it starts the host, drains the inbox of every module it runs whose inbox is not processed automatically, relays what their handlers published, stops the host, and returns the exit code (`0` every message handled, `1` a message failed or a queue could not be used, `2` it could not run);
+  - `services.DrainInboxesAsync()` does the same on a host already started, and returns each module's result;
+  - `services.DrainInboxAsync<TModule>()` drains one module's inbox.
+
+  A drain relays only when the host runs the event bus, and refuses a facade or a module processed automatically. At startup, the host logs each module whose inbox is not processed automatically.
 
 ## Message scope: return fully resolved objects
 
@@ -151,10 +227,10 @@ dotnet add package Polochon.Serilog
 ```csharp
 using Polochon.Serilog;
 
-builder.Services.AddPolochon().WithSerilog();
+builder.Services.AddPolochon(p => p.HostGreeting()).WithSerilog();
 
 // or customize/extend Polochon's base Serilog configuration:
-builder.Services.AddPolochon().WithSerilog(config => config
+builder.Services.AddPolochon(p => p.HostGreeting()).WithSerilog(config => config
     .MinimumLevel.Warning());
 ```
 
@@ -165,38 +241,41 @@ This also becomes the process-wide `Serilog.Log.Logger`.
 ### Swap just one module to Serilog
 
 ```csharp
-builder.Services.AddGreeting().WithSerilog();
+builder.Services.AddPolochon(p => p.HostGreeting(h => h.WithSerilog()));
 ```
 
-Each module's Serilog logger is fully independent from the host's and from every other module's - configuring one module's logging never affects another module or the host, and it never touches the global `Serilog.Log.Logger`.
+`WithSerilog()` is valid on a declaration too, where it also applies to the module's facades. Each module's Serilog logger is fully independent from the host's and from every other module's - configuring one module's logging never affects another module or the host, and it never touches the global `Serilog.Log.Logger`.
 
 At either level, Serilog still hands every event to the other logging providers registered in the same container, such as OpenTelemetry's (see [Telemetry](#telemetry)). Polochon's base console provider is the exception: `WithSerilog()` removes it, since Serilog's own console sink replaces it.
 
 ## Configuring a module directly
 
-`AddModule<TModule>()` (and any domain-specific wrapper built on it, like `AddGreeting()` above) returns an `IModularModuleBuilder<TModule>`. Beyond what `Polochon.Serilog` uses it for, any caller can queue their own configuration against the module's isolated container, with the actual module instance handed back:
+Beyond the extension methods packages provide, any caller can queue its own configuration of a module's isolated container:
 
 ```csharp
-services.AddGreeting()
-    .ConfigureModule((moduleServices, module, _) => moduleServices.AddSingleton<ISomething, Something>());
+builder.Services.AddPolochon(p => p.HostGreeting(h => h
+    .ConfigureModule((moduleServices, module, hostServices) => moduleServices.AddSingleton<ISomething, Something>())));
 ```
 
-The third argument is the host's root `IServiceProvider`, already built when the callback runs. Most callbacks ignore it (`_`); it exists for extensions that bridge one host-owned service into the module's isolated container - as `WithFeatureManagement()` does with the host's feature definitions. Take as little from the host as possible: the module container is isolated on purpose.
+- `ConfigureModule` (on `p.Host`) runs only where the module runs, with full access to the module's services.
+- `ConfigureInfrastructure` (on `p.Declare`) runs in every process that knows the module, facades included, so it must not depend on the module's own services.
+- `Configure` exists on both builders; extension packages valid in both places (`WithSerilog`, `WithOpenTelemetry`) build on it.
+- `ConfigureHostServices` registers into the host's own collection instead, e.g. a hosted service tied to the module.
 
-`module` here is typed as whatever `IModularModuleBuilder<TModule>` was created for - `IModularModule` if you went through the widened `AddGreeting()` wrapper above, or the concrete module type if you call `services.AddModule<GreetingModule>()` directly (or your wrapper returns `IModularModuleBuilder<GreetingModule>` because `GreetingModule` is `public`).
+`module` is the module instance, as an `IModularModule`. The third argument is the host's root `IServiceProvider`, already built when the callback runs. Most callbacks ignore it (`_`); it exists for extensions that bridge one host-owned service into the module's isolated container - as `WithFeatureManagement()` does with the host's feature definitions. Take as little from the host as possible: the module container is isolated on purpose.
 
-Queued callbacks run after the module's own `ConfigureAdditionalServices` override and before the module's `IServiceProvider` is built, so a caller's configuration always has the final say over the module's own defaults.
+Callbacks run after the module's own `ConfigureAdditionalServices` and before its `IServiceProvider` is built: the declaration's first, then the host's, so a caller's configuration always has the final say over the module's own defaults. `WithOptions(settings)` hands the module a settings object of the host's, injectable as itself or as `IOptions<T>`.
 
 ## Feature flags
 
 Feature flags use [Microsoft.FeatureManagement](https://learn.microsoft.com/azure/azure-app-configuration/feature-management-dotnet-reference). The host owns where flag definitions come from; a module only evaluates them:
 
 ```csharp
-// Host: definitions from the "FeatureManagement" configuration section (appsettings, env vars...).
-builder.Services.AddPolochon().WithFeatureManagement();
-
 // Module: IFeatureManager / IVariantFeatureManager in the module's own container.
-builder.Services.AddGreeting().WithFeatureManagement();
+// Host: definitions from the "FeatureManagement" configuration section (appsettings, env vars...).
+builder.Services
+    .AddPolochon(p => p.HostGreeting(h => h.WithFeatureManagement()))
+    .WithFeatureManagement();
 ```
 
 ```csharp
@@ -291,14 +370,13 @@ dotnet add package Polochon.Telemetry.OpenTelemetry
 ```
 
 ```csharp
-builder.Services.AddPolochon()
+builder.Services
+    .AddPolochon(p => p.HostGreeting(h => h.WithOpenTelemetry()))
     .WithOpenTelemetry(telemetry => telemetry.ServiceName = builder.Environment.ApplicationName);
-
-builder.Services.AddGreeting().WithOpenTelemetry();
 ```
 
 - **Traces and metrics** of every module need only the host-level `WithOpenTelemetry()`: it subscribes to `Polochon.Modules.*`.
-- **Logs** need the module-level `WithOpenTelemetry()` too, since each module has its own logger factory. It sends the module's logs, tagged `polochon.module`, through the host's single pipeline. It works alongside `WithSerilog()`.
+- **Logs** need the module-level `WithOpenTelemetry()` too, since each module has its own logger factory. It sends the module's logs, tagged `polochon.module`, through the host's single pipeline. It works alongside `WithSerilog()`, and is valid on a declaration too.
 - **Exporters:** OTLP is on as soon as `OTEL_EXPORTER_OTLP_ENDPOINT` is set, as .NET Aspire does. For Azure Monitor, add `Polochon.Telemetry.AzureMonitor` and chain `.WithAzureMonitor()`.
 
 See the [`Polochon.Telemetry.OpenTelemetry` README](src/Polochon.Telemetry.OpenTelemetry/README.md) for options and samples.
@@ -335,40 +413,43 @@ A single event type must not implement both interfaces - `AddEvent` throws if it
 - *immutable*: declare them as `record`s with `init`-only properties. In-memory queues hand the same instance to every module, and persistent ones must read back exactly what was written;
 - *idempotent*: delivery is at least once. A message can be retried for some modules after others received it, or redelivered after a crash, so handling it twice must leave the same state as handling it once.
 
+A module reacting to another module's event usually turns it into one of its own commands, with `IntegrationEventToCommandHandler<TEvent, TCommand>`: the command's validation and result decide whether the message is retried or goes to the poison queue.
+
 ### Message lifecycle: outbox, event bus, inbox
 
-A message is never dropped silently: it leaves a queue only once delivered or handled, or when it goes to the module's error queue.
+Each queue comes with its own dead-letter queue, of the same durability: the **outbox** with its **outbox error queue**, the **inbox** with its **poison queue**. A message is never dropped silently: it leaves a queue only once delivered or handled, or when it goes to that queue's dead-letter queue.
 
 1. **Commit.** Before saving, the unit of work checks every integration event it raised with the outbox (`IOutboxWriter.Validate`: an in-memory outbox accepts anything, a persistent one checks that the event is unchanged after a round trip through its serialization). If one is invalid, the commit throws an `InvalidIntegrationEventException` and nothing is saved: neither the event nor the changes that raised it. The error is logged and added to the current trace with the event's type and the JSON paths that change, never the values. To debug, `exception.IntegrationEvent` holds the event itself, and a persistent outbox can be configured to include the full payload.
 2. **Relay.** The event bus reads each outbox (`ReadPendingMessagesAsync`, which leases messages so concurrent readers skip them) and runs two checks for every other module:
    1. does it have a handler for the event's type? If not, it is not a destination;
    2. can its inbox store the event (`IInboxWriter.Validate`)? This matters when the inbox serializes differently, or runs another version of the event's type.
-   The message is completed once every destination has it. Otherwise it is given back to the outbox (`RetryLaterAsync`) for the modules that did not get it only: after `EventBusOptions.InvalidForInboxRetryDelay` (5 min) when check 2 failed, after `EventBusOptions.DeliveryFailureRetryDelay` (30 s) when writing to the inbox failed.
+
+   The message is completed once every destination has it. Otherwise it is given back to the outbox (`RetryLaterAsync`) for the modules that did not get it only: after `EventBusOptions.InvalidForInboxRetryDelay` (5 min) when check 2 failed, after `EventBusOptions.DeliveryFailureRetryDelay` (30 s) when writing to the inbox failed, and after `EventBusOptions.UnreachableDestinationRetryDelay` (5 min), with an error logged, when a module it is still owed to is unknown to this host. Past `EventBusOptions.MaxDeliveryAttempts` (unlimited by default), it moves to the outbox error queue with the modules it is still owed to.
 3. **Handle.** The inbox processor receives each message (`IInboxReader.ReceiveMessagesAsync`) and settles it:
    - handled: completed;
-   - **invalid**, meaning it cannot be deserialized, or its handling throws `PoisonMessageException` or `MessageValidationException`, or the command an `IntegrationEventToCommandHandler` mapped it to fails in a way its `IsPoison(CommandResult)` calls poison (a validation failure by default): written to the error queue, then removed. If the error queue fails, it stays in the inbox;
+   - **invalid**, meaning it cannot be deserialized, or its handling throws `PoisonMessageException` or `MessageValidationException`, or the command an `IntegrationEventToCommandHandler` mapped it to fails in a way its `IsPoison(CommandResult)` calls poison (a validation failure by default): written to the poison queue, then removed. If the poison queue fails, it stays in the inbox;
    - any other failure: kept (`RetryLaterAsync`), at the end of the queue and hidden for the inbox's retry delay (30 min by default). The drain goes on, but stops after `InboxProcessingOptions.MaxConsecutiveFailures` (3) failures in a row.
 
-**Monitoring.** Every outbox, inbox and error queue can be monitored from its module (`module.GetRequiredService<IOutboxMonitor>()`, `IInboxMonitor`, `IErrorQueueMonitor`):
+**Monitoring.** Every queue can be monitored from its module: `module.GetRequiredService<IOutboxMonitor>()` (and its `ErrorQueue`), `IInboxMonitor`, `IPoisonQueueMonitor`:
 
 - `CountAsync`;
 - `PeekAsync`, paged by cursor, which also shows messages waiting for a retry, with their `VisibleAt`, `LastError` and remaining destinations;
 - `GetStatisticsAsync`: the count, the oldest message, how many wait for a retry and the highest attempt;
-- `AbandonAsync(id, reason)` on an outbox or inbox, which moves the message to the error queue, then removes it;
-- `DeleteAsync(id)`, `RequeueAsync(id, inbox)` (delivers the event to the inbox again, then deletes it) and `PurgeAsync(failedBefore)` on the error queue.
+- `AbandonAsync(id, reason)` on an outbox or inbox, which moves the message to its dead-letter queue, then removes it. An outbox message keeps the modules it is still owed to; one the event bus is delivering (leased) is left alone (`AbandonOutcome.Leased`);
+- `DeleteAsync(id)` and `PurgeAsync(failedBefore)` on a dead-letter queue, and `RequeueAsync`: from the outbox error queue, back to the outbox for the modules it was owed to; from the poison queue, back to the module's inbox.
 
 `Capabilities` tells what a monitor supports: an Azure Storage Queue inbox, for instance, only gives an approximate count and its first visible messages.
 
-**Administration from a dashboard.** The same operations are queries and commands a dashboard or admin page sends through the host's `IPolochonDispatcher`. Each one names its module, and is routed to it:
+**Administration from a dashboard.** The same operations are queries and commands a dashboard or admin page sends through the host's `IPolochonDispatcher`. Each one names its module, and is routed to it. `ModuleQueue` is `Outbox`, `OutboxErrors`, `Inbox` or `PoisonQueue`:
 
 | Request | Result |
 |---|---|
-| `GetQueueStatisticsQuery(module)` | `ModuleQueueStatistics`: the figures of the outbox, inbox and error queue |
+| `GetQueueStatisticsQuery(module)` | `ModuleQueueStatistics`: the figures of the module's four queues |
 | `PeekQueueMessagesQuery(module, queue, cursor, pageSize)` | a `MessagePage` of one queue |
-| `AbandonQueueMessageCommand(module, queue, id, reason)` | moves an outbox or inbox message to the error queue |
-| `DeleteErrorMessageCommand(module, id)` | deletes an error queue message |
-| `RequeueErrorMessageCommand(module, id)` | delivers an error queue message to the module's inbox again |
-| `PurgeErrorQueueCommand(module, failedBefore)` | deletes the error queue messages failed before a time, or all of them |
+| `AbandonQueueMessageCommand(module, queue, id, reason)` | moves an outbox or inbox message to its dead-letter queue |
+| `DeleteErrorMessageCommand(module, queue, id)` | deletes a message of a dead-letter queue |
+| `RequeueErrorMessageCommand(module, queue, id)` | sends a message of a dead-letter queue back where it came from |
+| `PurgeErrorQueueCommand(module, queue, failedBefore)` | deletes a dead-letter queue's messages failed before a time, or all of them |
 
 Who may use them is the application's decision: a module rejects them all (`QueueAdministrationCodes.NotEnabled`) until it is given an `IQueueAdministrationPolicy`:
 
@@ -381,8 +462,9 @@ internal sealed class OperatorsOnly(IUserIdentityProvider user) : IQueueAdminist
             : [new ValidationError { Code = QueueAdministrationCodes.Forbidden, Message = "Operators only." }]);
 }
 
-services.AddModule<OrdersModule>()
-    .WithQueueAdministration<OrdersModule, OperatorsOnly>();
+p.Declare<OrdersModule>(m => m
+    .WithAzureQueueInbox(ordersInbox)
+    .WithQueueAdministration<OperatorsOnly>());   // on a declaration: facades too
 ```
 
 The policy is resolved in the request's scope, from the module's container, and runs after the request's own checks and before any validator or handler of the application. A command it rejects returns a failed `CommandResult` with its errors; a query it rejects throws `MessageValidationException`.
@@ -392,24 +474,7 @@ The policy is resolved in the request's scope, from the module's container, and 
 - gauges `polochon.messaging.memory.pending`, `.waiting`, `.oldest_age` and `.max_attempt`;
 - the counter `polochon.messaging.postponed`, tagged `polochon.queue`.
 
-`MemoryErrorQueue` keeps the last 1,000 messages.
-
-### Relaying to a module hosted elsewhere: inbox facades
-
-When a modular monolith runs over several processes sharing a durable outbox, every process running the event bus must be able to deliver to every module consuming its events, or it would complete messages without delivering them. Instead of hosting such a module in every process, register it as an **inbox facade** where it is not hosted:
-
-```csharp
-// In the process hosting the module:
-services.AddModule<SalesModule>()
-    .WithAzureQueueInbox(salesInbox)
-    .WithInboxProcessing();
-
-// In every other process running the event bus:
-services.AddInboxFacade<SalesModule>()
-    .WithAzureQueueInbox(salesInbox);
-```
-
-A facade knows which integration events its module handles from the handlers declared in its assemblies, without building them, and the bus writes those events to its persistent inbox like to any other destination: the outbox message is completed once the inbox has the event, and a failed write is retried for that destination only. Nothing of the module runs in that process: none of its handlers, `ConfigureAdditionalServices` or `OnInitializedAsync`, so its services, configuration and database are not needed (its constructor's dependencies still are). Its commands and queries cannot be sent to it, `WithInboxProcessing` is rejected, and a facade without a persistent inbox fails the host's startup, since an in-memory inbox would lose every event. A process registering two modules with the same name (e.g. a module and its facade) fails at startup too.
+`MemoryPoisonQueue` keeps the last 1,000 messages.
 
 ### Wiring up the unit of work
 
@@ -444,7 +509,8 @@ internal sealed class OrdersUnitOfWork : UnitOfWork<OrdersDbContext>, IOrdersUni
 ```
 
 ```csharp
-services.AddDbContextFactory<OrdersDbContext>(options => options.UseSqlServer(connectionString), ServiceLifetime.Scoped);
+// In the module's ConfigureAdditionalServices:
+services.AddDbContextFactory<OrdersDbContext>(options => options.UseInMemoryDatabase("orders"), ServiceLifetime.Scoped);
 
 services.AddScoped<OrdersUnitOfWork>();
 services.AddScoped<IOrdersUnitOfWork>(sp => sp.GetRequiredService<OrdersUnitOfWork>());
@@ -458,7 +524,7 @@ services.AddScoped(sp => sp.GetRequiredService<OrdersUnitOfWork>().Context);
 services.AddScoped<IReadOnlyRepository<Order, OrderId>, OrderRepository>();
 ```
 
-The lifetime matters: EF's own default is `Singleton`, which means an options-configuration callback (the `Action<IServiceProvider, DbContextOptionsBuilder>` overload) would only ever see the *root* provider - it could never safely resolve a scoped service (a per-request/per-tenant connection-string resolver, for example). `ServiceLifetime.Scoped` matches every other registration in this graph above.
+The lifetime matters: EF's own default is `Singleton`, which means an options-configuration callback (the `Action<IServiceProvider, DbContextOptionsBuilder>` overload) would only ever see the *root* provider - it could never safely resolve a scoped service (a per-request/per-tenant connection-string resolver, for example). `ServiceLifetime.Scoped` matches every other registration in this graph above. A declaration or host builder swaps the provider for SQL Server (see [below](#swapping-a-modules-provider-for-sql-server)).
 
 The two event collections of an `Entity<TIdentifier>`-derived aggregate (`DomainEvents`, `IntegrationEvents`) must never be mapped. Add Polochon's conventions once in your `DbContext`, and every aggregate gets them ignored, wherever it is declared:
 
@@ -559,26 +625,32 @@ The token reaches every query EF Core sends for `GetByIdAsync`, `GetAsync`, `Que
 dotnet add package Polochon.Persistence.SqlServer
 ```
 
+A database is infrastructure: give it on the module's declaration, or on its host builder for a local module.
+
 ```csharp
 using Polochon.Persistence.SqlServer;
 
-services.AddGreeting().WithSqlServer(connectionString);
+p.Declare<OrdersModule>(m => m
+    .WithAzureQueueInbox(ordersInbox)
+    .WithSqlServer<OrdersDbContext>(connectionString));
 
-// or resolve the connection string from the module's own (scoped) provider - e.g. configuration,
-// or a per-tenant resolver:
-services.AddGreeting().WithSqlServer(sp => sp.GetRequiredService<IConfiguration>().GetConnectionString("Orders")!);
+// or resolve the connection string from the module's own (scoped) provider - e.g. a per-tenant
+// resolver; on a declaration, it must not depend on the module's own services (facades lack them):
+p.Host<OrdersModule>(h => h.WithSqlServer<OrdersDbContext>(sp => sp.GetRequiredService<ITenantConnection>().Value));
 ```
 
-Unlike `WithSerilog()`, there's no host-level overload: only modules own `DbContext`s, so `WithSqlServer<TModule, TContext>()` is module-level only, layered on `IModularModuleBuilder<TModule>.ConfigureModule(...)` the same way. It always registers with `ServiceLifetime.Scoped` (not configurable), and it's safe to call even after the module already registered a default provider (e.g. `UseInMemoryDatabase` for local dev) - it explicitly removes that prior registration first, since EF Core's `AddDbContextFactory` registers via `TryAdd` internally and would otherwise silently do nothing on a second call.
+It always registers with `ServiceLifetime.Scoped` (not configurable), and it replaces the module's default provider entirely (e.g. `UseInMemoryDatabase` in `ConfigureAdditionalServices`, for local development): nothing of the default is applied any more.
 
-If your module's `DbContext` type is `internal` (the recommended default - see `app/AGENTS.md`-style infrastructure encapsulation rules in your own app), the host can never call `WithSqlServer<TModule, TContext>()` directly, since it can't name an internal type as a generic argument. Write your own zero-generic-parameter wrapper inside the module's assembly instead, mirroring `AddGreeting()`:
+If your module's types are `internal` (the recommended default), the host can never name `OrdersDbContext` as a generic argument. Write the declaration inside the module's own assembly instead, as a public extension method on `PolochonBuilder`:
 
 ```csharp
-// Inside the module's own assembly, where OrdersDbContext (internal) is nameable:
-public static IModularModuleBuilder<IModularModule> WithSqlServer(
-    this IModularModuleBuilder<IModularModule> builder,
-    string connectionString)
-    => builder.WithSqlServer<IModularModule, OrdersDbContext>(connectionString);
+// Inside the module's assembly, where OrdersModule and OrdersDbContext (internal) are nameable:
+public static PolochonBuilder DeclareOrders(this PolochonBuilder polochon, string connectionString, PersistentInboxOptions inbox)
+    => polochon.Declare<OrdersModule>(m => m
+        .WithAzureQueueInbox(inbox)
+        .WithSqlServer<OrdersDbContext>(connectionString)
+        .WithSqlServerOutbox<OrdersDbContext>()
+        .WithSqlServerPoisonQueue<OrdersDbContext>());
 ```
 
 ### Durable outbox (SQL Server)
@@ -596,31 +668,33 @@ dotnet add package Polochon.Messaging.SqlServer
 protected override void OnModelCreating(ModelBuilder modelBuilder)
 {
     modelBuilder.HasDefaultSchema("orders");
-    modelBuilder.AddPolochonOutbox();
-    modelBuilder.AddPolochonErrorQueue(); // optional: a durable error queue
+    modelBuilder.AddPolochonOutbox();       // the outbox and its error queue
+    modelBuilder.AddPolochonPoisonQueue();  // optional: a durable poison queue for the inbox
 }
 
-// At registration:
-services.AddModule<OrdersModule>()
-    .WithSqlServer<OrdersModule, OrdersDbContext>(connectionString)
-    .WithSqlServerOutbox<OrdersModule, OrdersDbContext>()
-    .WithSqlServerErrorQueue<OrdersModule, OrdersDbContext>();
+// In the module's declaration:
+p.Declare<OrdersModule>(m => m
+    .WithAzureQueueInbox(ordersInbox)
+    .WithSqlServer<OrdersDbContext>(connectionString)
+    .WithSqlServerOutbox<OrdersDbContext>()
+    .WithSqlServerPoisonQueue<OrdersDbContext>());
 ```
 
 `UnitOfWork<TContext>` then checks each integration event (it must come back unchanged after a JSON round trip) and saves it **in the same transaction** as the changes that raised it. The event bus relays it **at least once**:
 
 - a reader leases a message only while delivering it (`LeaseDuration`, default 5 minutes), so readers in several processes never relay the same message at once, and a crashed reader's messages are taken over once its lease expires;
 - a message is completed once every destination has it, otherwise retried later for the remaining destinations only (stored in the `Destinations` column);
-- a message is never dropped: only a row that cannot be read back, or one abandoned from the monitor, goes to the error queue;
+- a message is never dropped: only a row that cannot be read back, one past `MaxDeliveryAttempts`, or one abandoned from the monitor, goes to the outbox error queue, a table of the same `DbContext` (moves are transactional);
+- a process reads a table it has not written to since its last read every `IdlePollInterval` (10 s by default): that bounds how long an event written by another process waits for an event bus host;
 - processed messages are deleted after `Retention` (default 1 day), during reads.
 
-The SQL Server error queue keeps invalid and abandoned messages in a table of the module's database until they are deleted, requeued or purged from its monitor. Both check, when the module initializes, that their table is mapped in the context: a missing `AddPolochonOutbox()`/`AddPolochonErrorQueue()` fails the host's startup with how to fix it, not the first message. See the package README for every option.
+Table, column, index and key names follow your database's conventions: `AddPolochonOutbox(o => ...)` and `AddPolochonPoisonQueue(o => ...)` take them, and an EF naming convention (e.g. snake_case) applies to the columns when none is given. Both queues check, when the module initializes, that their tables are mapped in the context: a missing `AddPolochonOutbox()`/`AddPolochonPoisonQueue()` fails the host's startup with how to fix it, not the first message. See the [package README](src/Polochon.Messaging.SqlServer/README.md) for every option.
 
 ## Repository layout
 
-- `src/`: production projects (`Polochon`, `Polochon.Abstractions`, `Polochon.Serilog`, `Polochon.Persistence.SqlServer`, `Polochon.Messaging.AzureQueue`, `Polochon.Messaging.SqlServer`, `Polochon.Validation.FluentValidation`).
+- `src/`: production projects (`Polochon`, `Polochon.Abstractions`, and the extension packages above).
 - `tests/`: test projects.
-- `samples/`: package usage samples (placeholder for now).
+- `samples/`: one shop as a monolith, as microservices and with an inbox drain job (see [`samples/README.md`](samples/README.md)).
 - `docs/`: public technical documentation (placeholder for now).
 
 ## License

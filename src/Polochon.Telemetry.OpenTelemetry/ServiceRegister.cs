@@ -23,7 +23,7 @@ namespace Polochon.Telemetry.OpenTelemetry
         /// <summary>
         /// Sets up the host's OpenTelemetry pipeline with Polochon's defaults: every module's traces and
         /// metrics, the host's logs, and OTLP export when <c>OTEL_EXPORTER_OTLP_ENDPOINT</c> is set.
-        /// Chain this after <c>AddPolochon()</c>, e.g. <c>services.AddPolochon().WithOpenTelemetry()</c>.
+        /// Chain this after <c>AddPolochon()</c>, e.g. <c>services.AddPolochon(p => ...).WithOpenTelemetry()</c>.
         /// </summary>
         /// <param name="services">The host's service collection.</param>
         /// <returns>The same service collection, for chaining.</returns>
@@ -97,24 +97,24 @@ namespace Polochon.Telemetry.OpenTelemetry
         /// module's name (<c>polochon.module</c>). Its traces and metrics need nothing here: the host's
         /// <c>WithOpenTelemetry()</c> collects them already. Works alongside <c>WithSerilog()</c>, in either
         /// order. Requires the host to export logs through OpenTelemetry, e.g.
-        /// <c>services.AddPolochon().WithOpenTelemetry()</c>; module initialization fails otherwise.
+        /// <c>services.AddPolochon(p => ...).WithOpenTelemetry()</c>; module initialization fails otherwise.
         /// </summary>
-        /// <typeparam name="TModule">The module type this builder was created for.</typeparam>
-        /// <param name="builder">The module builder to configure.</param>
+        /// <typeparam name="TBuilder">The builder's interface, returned for chaining.</typeparam>
+        /// <param name="builder">The module's declaration or host builder.</param>
         /// <returns>The same builder, for chaining.</returns>
-        public static IModularModuleBuilder<TModule> WithOpenTelemetry<TModule>(this IModularModuleBuilder<TModule> builder)
-            where TModule : IModularModule
+        public static TBuilder WithOpenTelemetry<TBuilder>(this TBuilder builder)
+            where TBuilder : IModuleBuilder<TBuilder>
         {
             ArgumentNullException.ThrowIfNull(builder);
 
-            return builder.ConfigureModule((services, module, hostServices) =>
+            return builder.Configure((services, module, hostServices) =>
             {
                 // Resolved now, at module initialization: a host without OpenTelemetry logging fails at
                 // startup instead of silently dropping every module log.
                 var hostProvider = hostServices.GetServices<ILoggerProvider>().OfType<OpenTelemetryLoggerProvider>().FirstOrDefault()
                     ?? throw new InvalidOperationException(
                         $"Module '{module.Name}' exports its logs through OpenTelemetry, but the host has no OpenTelemetry logging. " +
-                        "Register it on the host (e.g. services.AddPolochon().WithOpenTelemetry(), with EnableLogging left on).");
+                        "Register it on the host (e.g. services.AddPolochon(p => ...).WithOpenTelemetry(), with EnableLogging left on).");
 
                 _ = services.AddSingleton<ILoggerProvider>(new HostLoggerProvider(hostProvider, module.Name));
             });

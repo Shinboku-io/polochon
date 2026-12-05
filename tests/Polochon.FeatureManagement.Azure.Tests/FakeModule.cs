@@ -3,7 +3,7 @@ using Polochon.Modules;
 namespace Polochon.FeatureManagement.Azure.Tests
 {
     /// <summary>
-    /// Minimal <see cref="ModuleBase"/> used to exercise <c>AddModule&lt;TModule&gt;().WithFeatureManagement()</c>
+    /// Minimal <see cref="ModuleBase"/> used to exercise <c>p.Host&lt;TModule&gt;(h => h.WithFeatureManagement())</c>
     /// against a host whose feature definitions come from Azure App Configuration.
     /// </summary>
     public sealed class FakeModule : ModuleBase

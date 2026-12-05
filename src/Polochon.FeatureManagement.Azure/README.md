@@ -31,18 +31,17 @@ using Polochon.FeatureManagement.Azure;
 
 var builder = WebApplication.CreateBuilder(args); // or Host.CreateApplicationBuilder(args)
 
-builder.Services.AddPolochon();
+builder.Services.AddPolochon(p => p
+    .Host<InventoryModule>(h => h.WithFeatureManagement()));
 
 builder.AddAzureAppConfigurationFeatureFlags(options =>
 {
     options.Endpoint = new Uri(builder.Configuration["AppConfiguration:Endpoint"]!);
     options.Label = builder.Environment.EnvironmentName;
 });
-
-builder.Services.AddInventory().WithFeatureManagement();
 ```
 
-`AddAzureAppConfigurationFeatureFlags()` adds the store as a configuration source (feature flags only), registers feature management on the host, and starts a background service that refreshes the flags. You don't need `AddPolochon().WithFeatureManagement()` on top. Calling it anyway, before or after, to add host-level filters is safe: it reuses this registration.
+`AddAzureAppConfigurationFeatureFlags()` adds the store as a configuration source (feature flags only), registers feature management on the host, and starts a background service that refreshes the flags. You don't need `AddPolochon(p => ...).WithFeatureManagement()` on top. Calling it anyway, before or after, to add host-level filters is safe: it reuses this registration.
 
 A module handler just injects `IFeatureManager`:
 
@@ -173,24 +172,25 @@ var pageSize = variant?.Configuration?.Get<int>() ?? 20;
 Filters are evaluated inside the module, so each module registers its own. A module can't use a filter registered on the host or in another module.
 
 ```csharp
-[FilterAlias("Schools")]
-internal sealed class SchoolsFilter : IContextualFeatureFilter<SchoolContext>
+[FilterAlias("Stores")]
+internal sealed class StoresFilter : IContextualFeatureFilter<StoreContext>
 {
-    public Task<bool> EvaluateAsync(FeatureFilterEvaluationContext featureContext, SchoolContext school)
+    public Task<bool> EvaluateAsync(FeatureFilterEvaluationContext featureContext, StoreContext store)
     {
-        var schools = featureContext.Parameters.GetSection("Schools").Get<string[]>() ?? [];
-        return Task.FromResult(schools.Contains(school.Code, StringComparer.OrdinalIgnoreCase));
+        var stores = featureContext.Parameters.GetSection("Stores").Get<string[]>() ?? [];
+        return Task.FromResult(stores.Contains(store.Code, StringComparer.OrdinalIgnoreCase));
     }
 }
 ```
 
 ```csharp
 // Host
-builder.Services.AddInventory()
-    .WithFeatureManagement(featureManagement => featureManagement.AddFeatureFilter<SchoolsFilter>());
+builder.Services.AddPolochon(p => p
+    .Host<InventoryModule>(h => h
+        .WithFeatureManagement(featureManagement => featureManagement.AddFeatureFilter<StoresFilter>())));
 
 // Module
-var enabled = await featureManager.IsEnabledAsync("BulkImport", new SchoolContext { Code = "LYC-042" });
+var enabled = await featureManager.IsEnabledAsync("BulkImport", new StoreContext { Code = "STORE-042" });
 ```
 
 The built-in filters (`Microsoft.Percentage`, `Microsoft.TimeWindow`) are available in every module without registration.

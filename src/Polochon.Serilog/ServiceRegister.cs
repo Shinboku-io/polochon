@@ -19,7 +19,7 @@ namespace Polochon.Serilog
         /// <summary>
         /// Replaces Polochon's default Microsoft.Extensions.Logging configuration with Serilog,
         /// using Polochon's base Serilog configuration. Chain this after <c>AddPolochon()</c>,
-        /// e.g. <c>services.AddPolochon().WithSerilog()</c>. The resulting logger also becomes
+        /// e.g. <c>services.AddPolochon(p => ...).WithSerilog()</c>. The resulting logger also becomes
         /// the global <see cref="Log.Logger"/>.
         /// </summary>
         /// <param name="services">The service collection to register with.</param>
@@ -55,13 +55,14 @@ namespace Polochon.Serilog
 
         /// <summary>
         /// Switches a module's logging from Polochon's base console provider to Serilog, using
-        /// Polochon's base Serilog configuration. Chain this after a module registration, e.g.
-        /// <c>services.AddModule&lt;TModule&gt;().WithSerilog()</c>.
+        /// Polochon's base Serilog configuration. Valid on a module's declaration and on its host builder, e.g.
+        /// <c>p.Host&lt;TModule&gt;(h => h.WithSerilog())</c>.
         /// </summary>
-        /// <typeparam name="TModule">The concrete module type the builder was created for.</typeparam>
-        /// <param name="builder">The module builder to configure.</param>
-        public static IModularModuleBuilder<TModule> WithSerilog<TModule>(this IModularModuleBuilder<TModule> builder)
-            where TModule : IModularModule
+        /// <typeparam name="TBuilder">The builder's interface, returned for chaining.</typeparam>
+        /// <param name="builder">The module's declaration or host builder.</param>
+        /// <returns>The same builder, for chaining.</returns>
+        public static TBuilder WithSerilog<TBuilder>(this TBuilder builder)
+            where TBuilder : IModuleBuilder<TBuilder>
             => builder.WithSerilog(static _ => { });
 
         /// <summary>
@@ -78,15 +79,17 @@ namespace Polochon.Serilog
         /// (e.g. OpenTelemetry's, through its module-level <c>WithOpenTelemetry()</c>), except Polochon's base
         /// console provider, which is removed: Serilog's own console sink replaces it.
         /// </remarks>
-        /// <typeparam name="TModule">The concrete module type the builder was created for.</typeparam>
-        /// <param name="builder">The module builder to configure.</param>
+        /// <typeparam name="TBuilder">The builder's interface, returned for chaining.</typeparam>
+        /// <param name="builder">The module's declaration or host builder.</param>
         /// <param name="configureLogger">A callback used to customize the module's Serilog configuration.</param>
-        public static IModularModuleBuilder<TModule> WithSerilog<TModule>(this IModularModuleBuilder<TModule> builder, Action<LoggerConfiguration> configureLogger)
-            where TModule : IModularModule
+        /// <returns>The same builder, for chaining.</returns>
+        public static TBuilder WithSerilog<TBuilder>(this TBuilder builder, Action<LoggerConfiguration> configureLogger)
+            where TBuilder : IModuleBuilder<TBuilder>
         {
+            ArgumentNullException.ThrowIfNull(builder);
             ArgumentNullException.ThrowIfNull(configureLogger);
 
-            return builder.ConfigureModule((services, module, hostServices) =>
+            return builder.Configure((services, module, hostServices) =>
             {
                 RemoveBaseConsoleProvider(services);
                 _ = services.AddSerilog(

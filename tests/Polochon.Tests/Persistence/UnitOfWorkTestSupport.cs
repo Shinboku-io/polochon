@@ -117,6 +117,10 @@ namespace Polochon.Tests.Persistence
         /// <inheritdoc/>
         public ValueTask RetryLaterAsync(OutboxMessage message, TimeSpan delay, IReadOnlyCollection<string> remainingDestinations, CancellationToken cancellationToken)
             => throw new NotSupportedException("Not used by UnitOfWork.");
+
+        /// <inheritdoc/>
+        public ValueTask DeadLetterAsync(OutboxMessage message, IReadOnlyCollection<string> remainingDestinations, Exception reason, CancellationToken cancellationToken)
+            => throw new NotSupportedException("Not used by UnitOfWork.");
     }
 
     /// <summary>

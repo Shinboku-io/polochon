@@ -21,9 +21,10 @@ kernel/
 │   ├── Polochon.Tests/IntegrationTests/              # Integration tests
 │   └── Polochon.ContractTests/                  # Contract validation tests
 ├── samples/
-│   ├── ConsoleApp/                     # Basic usage samples
-│   ├── WebApi/                         # Web API integration sample
-│   └── BlazorApp/                      # Blazor integration sample
+│   ├── Shop/                           # The modules every sample runs, and their shared declarations
+│   ├── Monolith/                       # Every module in one process, in memory
+│   ├── Microservices/                  # One process per module and an event bus host (SQL Server, Azurite)
+│   └── ConsoleDrain/                   # A job draining a module's inbox once
 ├── docs/
 │   ├── api/                           # Public API documentation
 │   ├── architecture/                  # Architecture overview
@@ -78,16 +79,6 @@ kernel/
 - **Test**: `dotnet test Shinboku.Polochon.slnx --no-build`
 - **Pack**: `dotnet pack Shinboku.Polochon.slnx --no-build --output nupkgs`
 
-### Task Integration
-
-This repository is part of a multi-repo workspace. Use workspace-level Taskfile.yml for cross-repo operations:
-
-- `task kernel:restore` - Restore this solution only
-- `task kernel:build` - Build this solution only
-- `task kernel:test` - Test this solution only
-- `task restore` - Restore both solutions (workspace)
-- `task build` - Build both solutions (workspace)
-
 ### Versioning & Packaging
 
 - **Version scheme**: Semantic Versioning 2.0.0
@@ -98,11 +89,10 @@ This repository is part of a multi-repo workspace. Use workspace-level Taskfile.
 
 ## Development Environment
 
-### Dev Container
+### SQL Server Tests
 
-- **Container name**: BabelCorp School Inventory (shared with app repo)
-- **Service**: Available via workspace docker-compose
-- **SQL Server**: Accessible at `sqlserver:1433` for integration tests
+- **Connection**: the SQL Server integration tests connect to the server in `POLOCHON_TEST_SQLSERVER` (a connection string without a database: the tests create a throwaway one and drop it) and are skipped when it is not set
+- **Required**: set `POLOCHON_REQUIRE_SQLSERVER_TESTS=true` to make them fail instead of skipping, as CI does
 
 ### Tools
 
@@ -117,7 +107,7 @@ This repository is part of a multi-repo workspace. Use workspace-level Taskfile.
 - **Language**: C# 12+
 - **Framework**: every package targets `net10.0` and `net11.0` (`TargetFrameworks` in `Directory.Build.props`); tests run on both. Code must compile on both: use `#if NET11_0_OR_GREATER` only for a real API difference
 - **Package versions**: packages released with each .NET major (`Microsoft.Extensions.*`, `Microsoft.EntityFrameworkCore*`, `Serilog.Extensions.Hosting`) get one version per framework, in the framework's `ItemGroup` of `Directory.Packages.props` with `FrameworkBound="true"` (published as a range up to the next major); other packages get one version for all frameworks
-- **Formatting**: Follow .editorconfig rules (inherited from workspace)
+- **Formatting**: Follow the repository's .editorconfig rules
 - **Naming**: 
   - PascalCase for public types and members
   - camelCase for parameters and local variables
@@ -137,7 +127,6 @@ This repository is part of a multi-repo workspace. Use workspace-level Taskfile.
 
 ### Git Operations
 
-- **Repository path**: Use `git -C /workspaces/babelcorp_school_inventory/kernel` or `cd kernel && git`
 - **Protected branches**: `main`, `master`, `release/*`
 - **Push policy**: 
   - Never push to protected branches without PR
@@ -146,7 +135,7 @@ This repository is part of a multi-repo workspace. Use workspace-level Taskfile.
   (`.github/workflows/delete-closed-branch.yml`). Never reuse a branch whose PR was closed; protected
   branches and fork branches are left alone.
 - **Force push**: Require explicit confirmation; prefer `--force-with-lease`
-- **Blast radius**: Changes here affect all consumers (including app repo)
+- **Blast radius**: Changes here affect every application consuming the packages
 
 ### Testing Strategy
 
@@ -205,9 +194,13 @@ Each package should include:
 
 ### Sample Projects
 
-- **ConsoleApp**: Minimal console application using kernel
-- **WebApi**: ASP.NET Core Web API with kernel integration
-- **BlazorApp**: Blazor application demonstrating UI patterns
+One shop (`samples/Shop`: a catalog and an orders module), deployed three ways:
+
+- **Monolith**: every module in one ASP.NET Core process, local modules with in-memory queues
+- **Microservices**: one process per module, built from the same declarations, plus an event bus host of facades; SQL Server outboxes and Azure Storage Queue inboxes (`docker-compose.yml`)
+- **ConsoleDrain**: a job running `RunInboxDrainAsync` on the orders inbox of the Microservices deployment
+
+Samples reference `src/` projects, target `net10.0` only (`samples/Directory.Build.props`) and are in `Shinboku.Polochon.slnx`, so CI builds them. They create their databases and queues on first run: say so in comments, as an application would not.
 
 ### Sample Maintenance
 
@@ -232,15 +225,11 @@ Each package should include:
 - **TODO comments**: Use `// TODO: <description>` format
 - **HACK comments**: Use `// HACK: <description>` for temporary solutions
 
-## Workspace Context
+## Consumers
 
-This repository is part of a **two-repository workspace** at `/workspaces/babelcorp_school_inventory/`.
-
-- **Sibling repository**: `../app` (BabelCorp School Inventory)
-- **Dependency direction**: The app depends on this kernel, not vice versa
-- **Development mode**: App can reference this via source reference at `../kernel`
-- **Production mode**: App consumes this via NuGet packages
-- **Workspace AGENTS.md**: See `/workspaces/babelcorp_school_inventory/AGENTS.md` for workspace-wide directives
+- **Dependency direction**: applications depend on this kernel, never the reverse: nothing here may reference an application
+- **Distribution**: applications consume the `Shinboku.Polochon.*` NuGet packages; one may also reference these projects from source during development
+- **Workspace instructions**: when this repository is checked out next to an application, an AGENTS.md in the enclosing folder may add workspace-wide directives; this file takes precedence for work in this repository
 
 ## Open Source Considerations
 

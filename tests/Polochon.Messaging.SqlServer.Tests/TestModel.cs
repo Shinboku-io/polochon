@@ -2,7 +2,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Polochon.Abstractions.CQRS;
 using Polochon.Abstractions.Domain;
-using Polochon.Abstractions.Messaging;
 using Polochon.Modules;
 using Polochon.Persistence;
 
@@ -56,7 +55,7 @@ namespace Polochon.Messaging.SqlServer.Tests
         public DbSet<OutboxRecord> Outbox => Set<OutboxRecord>();
 
         /// <summary>The error queue table.</summary>
-        public DbSet<ErrorRecord> Errors => Set<ErrorRecord>();
+        public DbSet<PoisonRecord> Errors => Set<PoisonRecord>();
 
         /// <inheritdoc/>
         protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
@@ -68,7 +67,7 @@ namespace Polochon.Messaging.SqlServer.Tests
             _ = modelBuilder.HasDefaultSchema(Schema);
             _ = modelBuilder.Entity<OutboxTestAggregate>(builder => builder.HasKey(x => x.Identifier));
             _ = modelBuilder.AddPolochonOutbox();
-            _ = modelBuilder.AddPolochonErrorQueue();
+            _ = modelBuilder.AddPolochonPoisonQueue();
         }
     }
 
@@ -79,43 +78,6 @@ namespace Polochon.Messaging.SqlServer.Tests
         public UnmappedDbContext(DbContextOptions<UnmappedDbContext> options)
             : base(options)
         {
-        }
-    }
-
-    /// <summary>An error queue recording what it receives.</summary>
-    public sealed class RecordingErrorQueue : IErrorQueue
-    {
-        /// <summary>Every message received, in order.</summary>
-        public List<(IIntegrationEvent Message, Exception Exception)> Failures { get; } = [];
-
-        /// <summary>Every unreadable message received, in order.</summary>
-        public List<(UnreadableMessage Message, Exception Exception)> Unreadable { get; } = [];
-
-        /// <summary>When set, every write throws, as if the error queue were down.</summary>
-        public bool Fail { get; set; }
-
-        /// <inheritdoc/>
-        public ValueTask PublishFailedMessageAsync(IIntegrationEvent message, Exception exception, CancellationToken cancellationToken)
-        {
-            ThrowIfFailing();
-            Failures.Add((message, exception));
-            return ValueTask.CompletedTask;
-        }
-
-        /// <inheritdoc/>
-        public ValueTask PublishUnreadableMessageAsync(UnreadableMessage message, Exception exception, CancellationToken cancellationToken)
-        {
-            ThrowIfFailing();
-            Unreadable.Add((message, exception));
-            return ValueTask.CompletedTask;
-        }
-
-        private void ThrowIfFailing()
-        {
-            if (Fail)
-            {
-                throw new InvalidOperationException("Error queue down.");
-            }
         }
     }
 

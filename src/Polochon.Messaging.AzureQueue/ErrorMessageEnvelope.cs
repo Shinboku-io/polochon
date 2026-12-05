@@ -1,7 +1,7 @@
 namespace Polochon.Messaging.AzureQueue
 {
     /// <summary>
-    /// Wire format for a message sent to the error queue: the original message - as best as it
+    /// Wire format for a message sent to the poison queue: the original message - as best as it
     /// could be captured - plus what was wrong with it and where it came from.
     /// </summary>
     public class ErrorMessageEnvelope
@@ -22,7 +22,7 @@ namespace Polochon.Messaging.AzureQueue
         /// <summary>The exception (message and stack trace) saying why the message is invalid.</summary>
         public required string Error { get; set; }
 
-        /// <summary>When this message was moved to the error queue.</summary>
+        /// <summary>When this message was moved to the poison queue.</summary>
         public DateTimeOffset FailedAt { get; set; } = DateTimeOffset.UtcNow;
 
         /// <summary>The queue the message was received from, when it came from one.</summary>

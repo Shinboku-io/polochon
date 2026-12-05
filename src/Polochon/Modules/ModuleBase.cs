@@ -252,8 +252,8 @@ namespace Polochon.Modules
         /// <see cref="ConfigureServices"/>, <see cref="ConfigureAdditionalServices"/> nor
         /// <see cref="OnInitializedAsync"/> run, only Polochon's own services (queues, logging,
         /// telemetry) and the callbacks of its declaration (e.g. its durable inbox).
-        /// It fails here when its inbox is still the in-memory one, which would lose every event
-        /// when the process stops.
+        /// Like every declared module, it fails here when its inbox or poison queue is still the
+        /// in-memory one, which would lose every event when the process stops.
         /// </para>
         /// </remarks>
         /// <exception cref="InvalidOperationException">A startup check failed, or the module was already initialized.</exception>
@@ -267,7 +267,6 @@ namespace Polochon.Modules
             if (facade is not null)
             {
                 AddKernelServices(serviceCollection, []);
-                _ = serviceCollection.AddSingleton<IModuleStartupCheck, PersistentInboxCheck>();
                 ApplyExternalConfigurators();
                 serviceProvider = serviceCollection.BuildServiceProvider();
                 RunStartupChecks(serviceProvider);

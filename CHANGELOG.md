@@ -40,6 +40,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `IModularModule`. `ModuleBase.IsInboxFacade` becomes `IsFacade`.
   - Extension packages build on `IModuleBuilder<TSelf>.Configure`, or on
     `IDurableModuleDeclaration.ConfigureInfrastructure` and `IHostedModuleBuilder.ConfigureModule`.
+- **How modules are declared and hosted is checked.** `AddPolochon` rejects a local module in a host
+  without the event bus or with facades: other processes would not know it. At startup, a module fails
+  when:
+  - it is declared and its host's callbacks replace a queue its declaration set (configure
+    infrastructure in `Declare<T>`, which every process applies);
+  - it is declared and its inbox or its poison queue is the in-memory one. A custom durable inbox
+    (`WithDurableInbox`) now needs a durable poison queue too, e.g. `WithSqlServerPoisonQueue`. This
+    replaces the facade-only check of 0.8.0;
+  - its host runs without the event bus and its outbox is the in-memory one, which the process relaying
+    it could not read.
 - **Each queue has its own dead-letter queue** (#40). The module's single error queue is split in two
   pairs of the same durability: the **outbox and its error queue** (messages it could not relay), and
   the **inbox and its poison queue** (messages the module could not handle).

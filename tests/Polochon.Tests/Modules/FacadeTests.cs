@@ -82,7 +82,7 @@ namespace Polochon.Tests.Modules
                 () => provider.GetRequiredService<IModularModule>().InitializeAsync());
 
             Assert.Contains($"'{FacadeModule.ModuleName}'", exception.Message, StringComparison.Ordinal);
-            Assert.Contains("facade without a durable inbox", exception.Message, StringComparison.Ordinal);
+            Assert.Contains("it is declared, but its inbox is the in-memory one", exception.Message, StringComparison.Ordinal);
         }
 
         /// <summary>A command the facade's module handles fails clearly, through the host and the module alike.</summary>
@@ -109,7 +109,7 @@ namespace Polochon.Tests.Modules
         {
             var services = new ServiceCollection();
             _ = services.AddPolochon(p => p.Declare<FacadeModule>(m => m
-                .WithDurableInbox(static _ => new MonitoredInbox())
+                .WithTestDurableInbox(static _ => new MonitoredInbox())
                 .WithQueueAdministration<AllowAllPolicy>()));
             await using var provider = services.BuildServiceProvider();
             await provider.GetRequiredService<IModularModule>().InitializeAsync();
@@ -137,8 +137,9 @@ namespace Polochon.Tests.Modules
         {
             var services = new ServiceCollection();
             _ = services.AddPolochon(p => p
+                .Declare<SourceModule>(m => m.WithTestDurableInbox(static _ => new RecordingInbox()))
                 .Host<SourceModule>()
-                .Declare<OtherSourceModule>(m => m.WithDurableInbox(static _ => new RecordingInbox())));
+                .Declare<OtherSourceModule>(m => m.WithTestDurableInbox(static _ => new RecordingInbox())));
             await using var provider = services.BuildServiceProvider();
             var lifecycle = provider.GetServices<IHostedService>().OfType<LifecycleService>().Single();
 
@@ -154,8 +155,9 @@ namespace Polochon.Tests.Modules
         {
             var services = new ServiceCollection();
             _ = services.AddPolochon(p => p
+                .Declare<SourceModule>(m => m.WithTestDurableInbox(static _ => new RecordingInbox()))
                 .Host<SourceModule>()
-                .Declare<FacadeModule>(m => m.WithDurableInbox(_ => inbox)));
+                .Declare<FacadeModule>(m => m.WithTestDurableInbox(_ => inbox)));
 
             var provider = services.BuildServiceProvider();
             foreach (var module in provider.GetServices<IModularModule>())

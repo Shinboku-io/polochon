@@ -15,8 +15,8 @@ namespace Polochon.Tests
     public sealed class PolochonBuilderTests
     {
         /// <summary>A module only hosted here is a local module: it runs, with its host's callbacks.</summary>
-        [Fact]
-        public async Task Host_WithoutDeclare_RunsALocalModuleWithItsHostCallbacks()
+        [Fact(DisplayName = "A module hosted without being declared runs as a local module")]
+        public async Task HostWithoutDeclareRunsALocalModule()
         {
             var calls = new List<string>();
             var services = new ServiceCollection();
@@ -35,10 +35,10 @@ namespace Polochon.Tests
         /// first, then the host's, whatever the order of <c>Declare</c> and <c>Host</c>.
         /// </summary>
         /// <param name="hostFirst">Whether <c>Host</c> is called before <c>Declare</c>.</param>
-        [Theory]
+        [Theory(DisplayName = "A declared and hosted module runs its declaration's callbacks, then its host's")]
         [InlineData(false)]
         [InlineData(true)]
-        public async Task DeclareAndHost_RunsTheDeclarationCallbacksThenTheHostOnes(bool hostFirst)
+        public async Task DeclareAndHostRunsTheDeclarationThenTheHost(bool hostFirst)
         {
             var calls = new List<string>();
             var services = new ServiceCollection();
@@ -51,7 +51,7 @@ namespace Polochon.Tests
 
                 _ = p.Declare<AlphaModule>(m => m
                     .ConfigureInfrastructure((_, _, _) => calls.Add("declaration: before inbox"))
-                    .WithDurableInbox(_ => new DurableInbox())
+                    .WithTestDurableInbox(_ => new DurableInbox())
                     .ConfigureInfrastructure((_, _, _) => calls.Add("declaration: after inbox")));
 
                 if (!hostFirst)
@@ -73,14 +73,14 @@ namespace Polochon.Tests
         /// A module declared but not hosted is a facade: only its declaration's callbacks run, and
         /// its durable inbox is the one the declaration chose.
         /// </summary>
-        [Fact]
-        public async Task Declare_WithoutHost_MakesAFacadeRunningOnlyTheDeclaration()
+        [Fact(DisplayName = "A module declared without being hosted is a facade running only its declaration")]
+        public async Task DeclareWithoutHostMakesAFacade()
         {
             var calls = new List<string>();
             var services = new ServiceCollection();
             _ = services.AddPolochon(p => p
                 .Declare<AlphaModule>(m => m
-                    .WithDurableInbox(_ => new DurableInbox())
+                    .WithTestDurableInbox(_ => new DurableInbox())
                     .ConfigureInfrastructure((_, _, _) => calls.Add("declaration"))));
 
             await using var provider = services.BuildServiceProvider();
@@ -93,14 +93,14 @@ namespace Polochon.Tests
         }
 
         /// <summary>Every builder callback gets the module and the host's root provider.</summary>
-        [Fact]
-        public async Task Callbacks_GetTheModuleAndTheHostProvider()
+        [Fact(DisplayName = "Builder callbacks get the module and the host's provider")]
+        public async Task CallbacksGetTheModuleAndTheHostProvider()
         {
             var seen = new List<(IModularModule Module, IServiceProvider HostServices)>();
             var services = new ServiceCollection();
             _ = services.AddPolochon(p => p
                 .Declare<AlphaModule>(m => m
-                    .WithDurableInbox(_ => new DurableInbox())
+                    .WithTestDurableInbox(_ => new DurableInbox())
                     .Configure((_, module, hostServices) => seen.Add((module, hostServices))))
                 .Host<AlphaModule>(h => h.Configure((_, module, hostServices) => seen.Add((module, hostServices)))));
 
@@ -112,14 +112,15 @@ namespace Polochon.Tests
             Assert.All(seen, call =>
             {
                 Assert.Same(module, call.Module);
+
                 // The root scope of the host's provider, which resolves the host's own singletons.
                 Assert.Same(provider.GetRequiredService<PolochonOptions>(), call.HostServices.GetRequiredService<PolochonOptions>());
             });
         }
 
         /// <summary>Each builder knows the module it configures.</summary>
-        [Fact]
-        public void Builders_KnowTheirModuleType()
+        [Fact(DisplayName = "Every builder knows its module type")]
+        public void BuildersKnowTheirModuleType()
         {
             var types = new List<Type>();
             _ = new ServiceCollection().AddPolochon(p => p
@@ -136,8 +137,8 @@ namespace Polochon.Tests
         }
 
         /// <summary>The configuration methods return the builder they were called on, for chaining.</summary>
-        [Fact]
-        public void Builders_ReturnThemselves()
+        [Fact(DisplayName = "Every builder method returns its builder")]
+        public void BuildersReturnThemselves()
         {
             _ = new ServiceCollection().AddPolochon(p =>
             {
@@ -166,15 +167,15 @@ namespace Polochon.Tests
         /// <c>ConfigureHostServices</c> registers into the host's own collection, at once, from a
         /// declaration as from a host builder.
         /// </summary>
-        [Fact]
-        public void ConfigureHostServices_RegistersIntoTheHostCollection()
+        [Fact(DisplayName = "ConfigureHostServices registers into the host's collection")]
+        public void ConfigureHostServicesRegistersIntoTheHostCollection()
         {
             var services = new ServiceCollection();
             _ = services.AddPolochon(p => p
                 .Declare<AlphaModule>(m => m
                     .ConfigureHostServices(host => host.AddSingleton(new DeclarationMarker()))
-                    .WithDurableInbox(_ => new DurableInbox()))
-                .Host<BetaModule>(h => h.ConfigureHostServices(host => host.AddSingleton(new HostMarker()))));
+                    .WithTestDurableInbox(_ => new DurableInbox()))
+                .Host<AlphaModule>(h => h.ConfigureHostServices(host => host.AddSingleton(new HostMarker()))));
 
             using var provider = services.BuildServiceProvider();
 
@@ -183,12 +184,12 @@ namespace Polochon.Tests
         }
 
         /// <summary>Every module described is registered once, as an <see cref="IModularModule"/>.</summary>
-        [Fact]
-        public void AddPolochon_RegistersEveryModuleOnce()
+        [Fact(DisplayName = "Every module is registered once")]
+        public void AddPolochonRegistersEveryModuleOnce()
         {
             var services = new ServiceCollection();
             _ = services.AddPolochon(p => p
-                .Declare<AlphaModule>(m => m.WithDurableInbox(_ => new DurableInbox()))
+                .Declare<AlphaModule>(m => m.WithTestDurableInbox(_ => new DurableInbox()))
                 .Host<AlphaModule>()
                 .Host<BetaModule>());
 
@@ -201,8 +202,8 @@ namespace Polochon.Tests
         }
 
         /// <summary>The event bus runs by default.</summary>
-        [Fact]
-        public void AddPolochon_RunsTheEventBusByDefault()
+        [Fact(DisplayName = "The event bus runs by default")]
+        public void AddPolochonRunsTheEventBusByDefault()
         {
             var services = new ServiceCollection().AddLogging();
             _ = services.AddPolochon();
@@ -214,8 +215,8 @@ namespace Polochon.Tests
         }
 
         /// <summary><c>WithoutEventBus</c> leaves the event bus out of the host.</summary>
-        [Fact]
-        public void WithoutEventBus_DoesNotRegisterTheEventBus()
+        [Fact(DisplayName = "WithoutEventBus leaves the event bus out")]
+        public void WithoutEventBusDoesNotRegisterTheEventBus()
         {
             var services = new ServiceCollection().AddLogging();
             _ = services.AddPolochon(p => p.WithoutEventBus());
@@ -228,8 +229,8 @@ namespace Polochon.Tests
         }
 
         /// <summary>Polochon is added once per host, with every module in that single call.</summary>
-        [Fact]
-        public void AddPolochon_Twice_Throws()
+        [Fact(DisplayName = "AddPolochon called twice throws")]
+        public void AddPolochonTwiceThrows()
         {
             var services = new ServiceCollection();
             _ = services.AddPolochon(p => p.Host<AlphaModule>());
@@ -239,8 +240,8 @@ namespace Polochon.Tests
         }
 
         /// <summary>A module is declared once.</summary>
-        [Fact]
-        public void Declare_Twice_Throws()
+        [Fact(DisplayName = "A module declared twice throws")]
+        public void DeclareTwiceThrows()
         {
             var exception = Assert.Throws<InvalidOperationException>(() => new ServiceCollection().AddPolochon(p => p
                 .Declare<AlphaModule>(m => m.WithDurableInbox(_ => new DurableInbox()))
@@ -250,8 +251,8 @@ namespace Polochon.Tests
         }
 
         /// <summary>A module is hosted once.</summary>
-        [Fact]
-        public void Host_Twice_Throws()
+        [Fact(DisplayName = "A module hosted twice throws")]
+        public void HostTwiceThrows()
         {
             var exception = Assert.Throws<InvalidOperationException>(() => new ServiceCollection().AddPolochon(p => p
                 .Host<AlphaModule>()
@@ -261,8 +262,8 @@ namespace Polochon.Tests
         }
 
         /// <summary>Null callbacks are rejected when they are given.</summary>
-        [Fact]
-        public void NullCallbacks_Throw()
+        [Fact(DisplayName = "Null callbacks throw")]
+        public void NullCallbacksThrow()
         {
             _ = Assert.Throws<ArgumentNullException>(() => new ServiceCollection().AddPolochon(p => p.Declare<AlphaModule>(null!)));
             _ = Assert.Throws<ArgumentNullException>(() => new ServiceCollection().AddPolochon(p => p.Declare<AlphaModule>(m => m.WithDurableInbox(null!))));

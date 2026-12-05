@@ -20,7 +20,7 @@ namespace Polochon
         /// <code>
         /// services.AddPolochon(p => p
         ///     .AddShopModules(configuration) // the shared declarations
-        ///     .Host&lt;SalesModule&gt;(h => h.WithInboxProcessing()));
+        ///     .Host&lt;SalesModule&gt;(h => h.WithAutoInboxProcessing()));
         /// </code>
         /// </summary>
         /// <remarks>

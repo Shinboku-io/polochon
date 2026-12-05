@@ -13,7 +13,7 @@ using Xunit;
 namespace Polochon.Tests.Messaging
 {
     /// <summary>
-    /// Tests for <see cref="InboxProcessor"/> and the <c>WithInboxProcessing</c> registration
+    /// Tests for <see cref="InboxProcessor"/> and the <c>WithAutoInboxProcessing</c> registration
     /// extension: a message published into a module's own inbox is picked up on the next clock
     /// tick and dispatched through that module's notification pipeline - end to end, the same path
     /// an <see cref="IntegrationEventToCommandHandler{TEvent, TCommand}"/> is built for.
@@ -163,22 +163,22 @@ namespace Polochon.Tests.Messaging
             Assert.Contains(nameof(IntegrationEventHandlingException), waiting.LastError, StringComparison.Ordinal);
         }
 
-        /// <summary><c>WithInboxProcessing</c> registers an <see cref="InboxProcessor"/> as a host-level hosted service.</summary>
+        /// <summary><c>WithAutoInboxProcessing</c> registers an <see cref="InboxProcessor"/> as a host-level hosted service.</summary>
         [Fact]
-        public void WithInboxProcessing_RegistersInboxProcessor_AsAHostedService()
+        public void WithAutoInboxProcessing_RegistersInboxProcessor_AsAHostedService()
         {
             var services = new ServiceCollection();
             services.AddLogging();
-            _ = services.AddPolochon(p => p.Host<FakeModule>(h => h.WithInboxProcessing(TimeSpan.FromMilliseconds(5))));
+            _ = services.AddPolochon(p => p.Host<FakeModule>(h => h.WithAutoInboxProcessing(TimeSpan.FromMilliseconds(5))));
 
             using var provider = services.BuildServiceProvider();
 
             Assert.Contains(provider.GetServices<IHostedService>(), hostedService => hostedService is InboxProcessor);
         }
 
-        /// <summary><c>WithInboxProcessing</c> returns the same builder instance for chaining.</summary>
+        /// <summary><c>WithAutoInboxProcessing</c> returns the same builder instance for chaining.</summary>
         [Fact]
-        public void WithInboxProcessing_ReturnsSameBuilderInstance()
+        public void WithAutoInboxProcessing_ReturnsSameBuilderInstance()
         {
             IHostedModuleBuilder? builder = null;
             IHostedModuleBuilder? result = null;
@@ -186,7 +186,7 @@ namespace Polochon.Tests.Messaging
             _ = new ServiceCollection().AddPolochon(p => p.Host<FakeModule>(h =>
             {
                 builder = h;
-                result = h.WithInboxProcessing();
+                result = h.WithAutoInboxProcessing();
             }));
 
             Assert.NotNull(builder);
@@ -356,11 +356,11 @@ namespace Polochon.Tests.Messaging
             foreach (var options in invalid)
             {
                 _ = Assert.Throws<ArgumentOutOfRangeException>(() => new InboxProcessor(module, options, NullLogger<InboxProcessor>.Instance));
-                _ = Assert.Throws<ArgumentOutOfRangeException>(() => new ServiceCollection().AddPolochon(p => p.Host<FakeModule>(h => h.WithInboxProcessing(options))));
+                _ = Assert.Throws<ArgumentOutOfRangeException>(() => new ServiceCollection().AddPolochon(p => p.Host<FakeModule>(h => h.WithAutoInboxProcessing(options))));
             }
 
             _ = Assert.Throws<ArgumentNullException>(() => new InboxProcessor(module, (InboxProcessingOptions)null!, NullLogger<InboxProcessor>.Instance));
-            _ = Assert.Throws<ArgumentNullException>(() => new ServiceCollection().AddPolochon(p => p.Host<FakeModule>(h => h.WithInboxProcessing((InboxProcessingOptions)null!))));
+            _ = Assert.Throws<ArgumentNullException>(() => new ServiceCollection().AddPolochon(p => p.Host<FakeModule>(h => h.WithAutoInboxProcessing((InboxProcessingOptions)null!))));
         }
 
         /// <summary>Polling mode ignores the idle sweep and in-process mode ignores the clock.</summary>
@@ -373,9 +373,9 @@ namespace Polochon.Tests.Messaging
             _ = new InboxProcessor(module, new InboxProcessingOptions { Mode = InboxProcessingMode.InProcess, Clock = TimeSpan.Zero }, NullLogger<InboxProcessor>.Instance);
         }
 
-        /// <summary>WithInboxProcessing with options registers an inbox processor and returns the same builder.</summary>
-        [Fact(DisplayName = "WithInboxProcessing with options registers an inbox processor and returns the same builder")]
-        public void WithInboxProcessingOptionsRegistersInboxProcessor()
+        /// <summary>WithAutoInboxProcessing with options registers an inbox processor and returns the same builder.</summary>
+        [Fact(DisplayName = "WithAutoInboxProcessing with options registers an inbox processor and returns the same builder")]
+        public void WithAutoInboxProcessingOptionsRegistersInboxProcessor()
         {
             var services = new ServiceCollection();
             services.AddLogging();
@@ -385,7 +385,7 @@ namespace Polochon.Tests.Messaging
             _ = services.AddPolochon(p => p.Host<FakeModule>(h =>
             {
                 builder = h;
-                result = h.WithInboxProcessing(new InboxProcessingOptions { Mode = InboxProcessingMode.InProcess });
+                result = h.WithAutoInboxProcessing(new InboxProcessingOptions { Mode = InboxProcessingMode.InProcess });
             }));
 
             Assert.NotNull(builder);

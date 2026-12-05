@@ -402,14 +402,14 @@ When a modular monolith runs over several processes sharing a durable outbox, ev
 // In the process hosting the module:
 services.AddModule<SalesModule>()
     .WithAzureQueueInbox(salesInbox)
-    .WithInboxProcessing();
+    .WithAutoInboxProcessing();
 
 // In every other process running the event bus:
 services.AddInboxFacade<SalesModule>()
     .WithAzureQueueInbox(salesInbox);
 ```
 
-A facade knows which integration events its module handles from the handlers declared in its assemblies, without building them, and the bus writes those events to its persistent inbox like to any other destination: the outbox message is completed once the inbox has the event, and a failed write is retried for that destination only. Nothing of the module runs in that process: none of its handlers, `ConfigureAdditionalServices` or `OnInitializedAsync`, so its services, configuration and database are not needed (its constructor's dependencies still are). Its commands and queries cannot be sent to it, `WithInboxProcessing` is rejected, and a facade without a persistent inbox fails the host's startup, since an in-memory inbox would lose every event. A process registering two modules with the same name (e.g. a module and its facade) fails at startup too.
+A facade knows which integration events its module handles from the handlers declared in its assemblies, without building them, and the bus writes those events to its persistent inbox like to any other destination: the outbox message is completed once the inbox has the event, and a failed write is retried for that destination only. Nothing of the module runs in that process: none of its handlers, `ConfigureAdditionalServices` or `OnInitializedAsync`, so its services, configuration and database are not needed (its constructor's dependencies still are). Its commands and queries cannot be sent to it, `WithAutoInboxProcessing` is rejected, and a facade without a persistent inbox fails the host's startup, since an in-memory inbox would lose every event. A process registering two modules with the same name (e.g. a module and its facade) fails at startup too.
 
 ### Wiring up the unit of work
 

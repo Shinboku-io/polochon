@@ -145,7 +145,7 @@ namespace Polochon.Modules
         /// <see cref="InboxProcessingOptions.DefaultMaxConsecutiveFailures"/> such failures in a row.
         /// </summary>
         /// <remarks>
-        /// The on-demand counterpart of <c>WithInboxProcessing</c>: for a module deployed on its own
+        /// The on-demand counterpart of <c>WithAutoInboxProcessing</c>: for a module deployed on its own
         /// and started by something outside the process when its inbox has messages (e.g. an Azure
         /// Container Apps job scaled by KEDA on the inbox queue), instead of a background service
         /// polling it. Call it once the module is initialized (after the host has started), and use

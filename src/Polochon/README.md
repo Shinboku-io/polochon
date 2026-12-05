@@ -57,7 +57,7 @@ Commands follow the same shape with `ICommand` and `ICommandHandler<TCommand>`, 
 builder.Services.AddModule<OrdersModule>()
     .WithOptions(ordersOptions)                                   // settings, inside the module
     .WithFeatureManagement()                                      // the host's feature flags
-    .WithInboxProcessing()                                        // handle the events delivered to it
+    .WithAutoInboxProcessing()                                        // handle the events delivered to it
     .WithQueueAdministration<OrdersModule, OperatorsOnlyPolicy>() // let a dashboard manage its queues
     .ConfigureModule((services, module, host) => services.AddSingleton<IClock, SystemClock>());
 ```

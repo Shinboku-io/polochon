@@ -18,10 +18,10 @@ builder.Services.AddModule<SalesModule>()
         InboxQueueName = "sales-inbox",
         PoisonQueueName = "sales-errors",
     })
-    .WithInboxProcessing();
+    .WithAutoInboxProcessing();
 ```
 
-`WithAzureQueueInbox` replaces the module's inbox and error queue. `WithInboxProcessing()` (from `Polochon`) reads the inbox in this process; leave it out where another process handles the module's events.
+`WithAzureQueueInbox` replaces the module's inbox and error queue. `WithAutoInboxProcessing()` (from `Polochon`) reads the inbox in this process; leave it out where another process handles the module's events.
 
 ## Authentication
 

@@ -19,15 +19,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `EventBusOptions.MaxDeliveryAttempts` (default unlimited): past that many attempts, a message some modules
   still did not get moves to the outbox's error queue with those modules, instead of being retried
   again. An operator can requeue it from there, for them only.
+- **Inboxes processed on request.** `IServiceProvider.DrainInboxesAsync()` drains every module this host
+  runs whose inbox is not processed automatically, then relays once. `IHost.RunInboxDrainAsync()` is the
+  whole program of a job: it starts the host, drains, relays, stops the host, and returns the exit code
+  (`0` every message handled, `1` a message failed or a queue could not be used, `2` it could not run).
+  At startup, the host logs each module whose inbox is not processed automatically.
 
 ### Changed (breaking)
 
+- `WithInboxProcessing` becomes `WithAutoInboxProcessing` (both overloads), on `Host<T>` only, and can be
+  called once per module. `DrainInboxAsync<T>()` refuses a module whose inbox is processed automatically,
+  or that the host does not register, and relays only when the host runs the event bus.
 - **Modules are registered in `AddPolochon(p => ...)`, by declaring and hosting them.**
   `services.AddModule<T>()`, `services.AddInboxFacade<T>()` and `IModularModuleBuilder<T>` are removed.
   - `p.Declare<T>(m => ...)` describes a module and its durable infrastructure, ending with its durable
     inbox (`m.WithAzureQueueInbox(options)` or `m.WithDurableInbox(...)`). Every process that knows the
     module applies it. `p.Host<T>(h => ...)` runs the module in this process, with what applies only
-    there (`WithInboxProcessing`, `WithOptions`, `WithFeatureManagement`, `ConfigureModule`).
+    there (`WithAutoInboxProcessing`, `WithOptions`, `WithFeatureManagement`, `ConfigureModule`).
   - Declared and hosted, a module runs with its declaration; declared only, it is a **facade** (the old
     inbox facade): events go to its inbox, its commands and queries are refused. Hosted only, it is a
     **local** module, configured on its host builder alone. Every host must know every module: write

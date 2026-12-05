@@ -173,13 +173,13 @@ var pageSize = variant?.Configuration?.Get<int>() ?? 20;
 Filters are evaluated inside the module, so each module registers its own. A module can't use a filter registered on the host or in another module.
 
 ```csharp
-[FilterAlias("Schools")]
-internal sealed class SchoolsFilter : IContextualFeatureFilter<SchoolContext>
+[FilterAlias("Stores")]
+internal sealed class StoresFilter : IContextualFeatureFilter<StoreContext>
 {
-    public Task<bool> EvaluateAsync(FeatureFilterEvaluationContext featureContext, SchoolContext school)
+    public Task<bool> EvaluateAsync(FeatureFilterEvaluationContext featureContext, StoreContext store)
     {
-        var schools = featureContext.Parameters.GetSection("Schools").Get<string[]>() ?? [];
-        return Task.FromResult(schools.Contains(school.Code, StringComparer.OrdinalIgnoreCase));
+        var stores = featureContext.Parameters.GetSection("Stores").Get<string[]>() ?? [];
+        return Task.FromResult(stores.Contains(store.Code, StringComparer.OrdinalIgnoreCase));
     }
 }
 ```
@@ -187,10 +187,10 @@ internal sealed class SchoolsFilter : IContextualFeatureFilter<SchoolContext>
 ```csharp
 // Host
 builder.Services.AddInventory()
-    .WithFeatureManagement(featureManagement => featureManagement.AddFeatureFilter<SchoolsFilter>());
+    .WithFeatureManagement(featureManagement => featureManagement.AddFeatureFilter<StoresFilter>());
 
 // Module
-var enabled = await featureManager.IsEnabledAsync("BulkImport", new SchoolContext { Code = "LYC-042" });
+var enabled = await featureManager.IsEnabledAsync("BulkImport", new StoreContext { Code = "STORE-042" });
 ```
 
 The built-in filters (`Microsoft.Percentage`, `Microsoft.TimeWindow`) are available in every module without registration.

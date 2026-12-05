@@ -57,7 +57,7 @@ When `OTEL_EXPORTER_OTLP_ENDPOINT` is set, OTLP export turns on for every signal
 ```csharp
 builder.Services.AddPolochon().WithOpenTelemetry(telemetry =>
 {
-    telemetry.ServiceName = "school-inventory";
+    telemetry.ServiceName = "inventory-service";
     telemetry.OtlpEndpoint = new Uri("http://otel-collector:4318");
     telemetry.OtlpProtocol = OtlpExportProtocol.HttpProtobuf;
 });

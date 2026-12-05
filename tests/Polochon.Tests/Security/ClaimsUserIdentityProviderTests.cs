@@ -46,9 +46,9 @@ namespace Polochon.Tests.Security
         [InlineData("preferred_username")]
         public void EmailIsReadFromSupportedClaimTypes(string claimType)
         {
-            using (UseClaims(new Claim(claimType, "alice@babelcorp.test")))
+            using (UseClaims(new Claim(claimType, "alice@example.com")))
             {
-                Assert.Equal("alice@babelcorp.test", provider.Email);
+                Assert.Equal("alice@example.com", provider.Email);
             }
         }
 
@@ -56,9 +56,9 @@ namespace Polochon.Tests.Security
         [Fact(DisplayName = "Email prefers the WS-* email claim")]
         public void EmailPrefersWsEmailClaim()
         {
-            using (UseClaims(new Claim("preferred_username", "upn@babelcorp.test"), new Claim(ClaimTypes.Email, "alice@babelcorp.test")))
+            using (UseClaims(new Claim("preferred_username", "upn@example.com"), new Claim(ClaimTypes.Email, "alice@example.com")))
             {
-                Assert.Equal("alice@babelcorp.test", provider.Email);
+                Assert.Equal("alice@example.com", provider.Email);
             }
         }
 
@@ -97,10 +97,10 @@ namespace Polochon.Tests.Security
         [Fact(DisplayName = "Derived provider can override the principal source")]
         public void DerivedProviderCanOverridePrincipalSource()
         {
-            var derived = new FixedUserIdentityProvider(new ClaimsPrincipal(new ClaimsIdentity([new Claim("email", "wasm@babelcorp.test")], "Test")));
+            var derived = new FixedUserIdentityProvider(new ClaimsPrincipal(new ClaimsIdentity([new Claim("email", "wasm@example.com")], "Test")));
 
             Assert.True(derived.IsAuthenticated);
-            Assert.Equal("wasm@babelcorp.test", derived.Email);
+            Assert.Equal("wasm@example.com", derived.Email);
         }
 
         /// <summary>The system principal is authenticated, named and carries the system role.</summary>

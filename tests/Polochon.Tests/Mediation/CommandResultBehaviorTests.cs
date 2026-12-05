@@ -16,6 +16,7 @@ namespace Polochon.Tests.Mediation
 
         private static readonly ResultCode CreatedCode = new() { Code = 1, Status = "CREATED" };
 
+        /// <summary>Successful command reports 0/OK.</summary>
         [Fact(DisplayName = "Successful command reports 0/OK")]
         public async Task SuccessReportsOk()
         {
@@ -27,6 +28,7 @@ namespace Polochon.Tests.Mediation
             Assert.Equal(ResultCode.Ok, result.Result);
         }
 
+        /// <summary>BusinessRuleException reports its own code.</summary>
         [Fact(DisplayName = "BusinessRuleException reports its own code")]
         public async Task BusinessRuleExceptionReportsItsCode()
         {
@@ -38,6 +40,7 @@ namespace Polochon.Tests.Mediation
             Assert.Equal(RuleCode, result.Result);
         }
 
+        /// <summary>Coded validation failure reports its code and skips the handler.</summary>
         [Fact(DisplayName = "Coded validation failure reports its code and skips the handler")]
         public async Task CodedValidationFailureReportsItsCode()
         {
@@ -50,6 +53,7 @@ namespace Polochon.Tests.Mediation
             Assert.False(command.Handled);
         }
 
+        /// <summary>Business success code is reported as a success.</summary>
         [Fact(DisplayName = "Business success code is reported as a success")]
         public async Task BusinessSuccessCodeReportsSuccess()
         {
@@ -61,6 +65,7 @@ namespace Polochon.Tests.Mediation
             Assert.Equal(CreatedCode, result.Result);
         }
 
+        /// <summary>Every validation failure is kept on the failed result.</summary>
         [Fact(DisplayName = "Every validation failure is kept on the failed result")]
         public async Task ValidationFailuresAreKeptOnResult()
         {
@@ -77,6 +82,7 @@ namespace Polochon.Tests.Mediation
             Assert.Equal(errors, result.Errors);
         }
 
+        /// <summary>Uncoded validation failure reports -2/VALIDATION_FAILED.</summary>
         [Fact(DisplayName = "Uncoded validation failure reports -2/VALIDATION_FAILED")]
         public async Task UncodedValidationFailureReportsValidationFailed()
         {
@@ -87,6 +93,7 @@ namespace Polochon.Tests.Mediation
             Assert.Equal(ResultCode.ValidationFailed, result.Result);
         }
 
+        /// <summary>Unexpected exception reports -1/UNEXPECTED_ERROR.</summary>
         [Fact(DisplayName = "Unexpected exception reports -1/UNEXPECTED_ERROR")]
         public async Task UnexpectedExceptionReportsUnexpectedError()
         {
@@ -97,6 +104,7 @@ namespace Polochon.Tests.Mediation
             Assert.Equal(ResultCode.UnexpectedError, result.Result);
         }
 
+        /// <summary>Cancellation still propagates.</summary>
         [Fact(DisplayName = "Cancellation still propagates")]
         public async Task CancellationPropagates()
         {
@@ -108,6 +116,7 @@ namespace Polochon.Tests.Mediation
                 await dispatcher.SendCommandAsync(new ResultCommand { ToThrow = new OperationCanceledException(cts.Token) }, cts.Token));
         }
 
+        /// <summary>Command with another response type still throws.</summary>
         [Fact(DisplayName = "Command with another response type still throws")]
         public async Task OtherResponseTypePassesThrough()
         {

@@ -1,9 +1,9 @@
+using System.Diagnostics.CodeAnalysis;
 using FluentValidation;
 using Microsoft.Extensions.DependencyInjection;
 using Polochon.Abstractions.CQRS;
 using Polochon.Abstractions.Results;
 using Polochon.Mediation;
-using Polochon.Validation.FluentValidation;
 using Xunit;
 
 namespace Polochon.Validation.FluentValidation.Tests
@@ -19,6 +19,7 @@ namespace Polochon.Validation.FluentValidation.Tests
         private static readonly ResultCode NameTooLong = new() { Code = -1002, Status = "NAME_TOO_LONG" };
         private static readonly ResultCode SizeNegative = new() { Code = -1003, Status = "SIZE_NEGATIVE" };
 
+        /// <summary>Valid command reports 0/OK and reaches the handler.</summary>
         [Fact(DisplayName = "Valid command reports 0/OK and reaches the handler")]
         public async Task ValidCommandReportsOk()
         {
@@ -30,6 +31,7 @@ namespace Polochon.Validation.FluentValidation.Tests
             Assert.True(command.Handled);
         }
 
+        /// <summary>First failing rule is reported and the handler is skipped.</summary>
         [Fact(DisplayName = "First failing rule is reported and the handler is skipped")]
         public async Task FirstFailureIsReported()
         {
@@ -41,6 +43,7 @@ namespace Polochon.Validation.FluentValidation.Tests
             Assert.False(command.Handled);
         }
 
+        /// <summary>Every rule is evaluated and every failure kept on the exception.</summary>
         [Fact(DisplayName = "Every rule is evaluated and every failure kept on the exception")]
         public async Task EveryFailureIsKept()
         {
@@ -54,6 +57,7 @@ namespace Polochon.Validation.FluentValidation.Tests
             Assert.Equal(nameof(CreateThing.Name), ex.Errors[0].MemberName);
         }
 
+        /// <summary>Failing rule without a code reports -2/VALIDATION_FAILED.</summary>
         [Fact(DisplayName = "Failing rule without a code reports -2/VALIDATION_FAILED")]
         public async Task RuleWithoutCodeReportsValidationFailed()
         {
@@ -62,6 +66,7 @@ namespace Polochon.Validation.FluentValidation.Tests
             Assert.Equal(ResultCode.ValidationFailed, result.Result);
         }
 
+        /// <summary>Registering twice runs the validators once.</summary>
         [Fact(DisplayName = "Registering twice runs the validators once")]
         public void RegisteringTwiceIsIdempotent()
         {
@@ -99,6 +104,7 @@ namespace Polochon.Validation.FluentValidation.Tests
             public bool Handled { get; set; }
         }
 
+        [SuppressMessage("Major Code Smell", "S1144:Unused private types or members should be removed", Justification = "Created by dependency injection, found by the assembly scan of AddPolochonFluentValidation.")]
         private sealed class CreateThingValidator : AbstractValidator<CreateThing>
         {
             public CreateThingValidator()
@@ -113,6 +119,7 @@ namespace Polochon.Validation.FluentValidation.Tests
         }
 
         // A second validator for the same command: its failures come after the first validator's.
+        [SuppressMessage("Major Code Smell", "S1144:Unused private types or members should be removed", Justification = "Created by dependency injection, found by the assembly scan of AddPolochonFluentValidation.")]
         private sealed class CreateThingSizeLimitValidator : AbstractValidator<CreateThing>
         {
             public CreateThingSizeLimitValidator()

@@ -45,4 +45,12 @@ namespace Polochon.Messaging.SqlServer
     public class PoisonRecord : PoisonRecordBase
     {
     }
+
+    /// <summary>
+    /// A row of a module's worker poison table, mapped with its worker inbox table by
+    /// <see cref="ModelBuilderExtensions.AddPolochonWorkerInbox"/>: a worker message a Worker could not handle.
+    /// </summary>
+    public sealed class WorkerPoisonRecord : PoisonRecordBase
+    {
+    }
 }

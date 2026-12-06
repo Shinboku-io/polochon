@@ -13,10 +13,10 @@ using Xunit;
 namespace Polochon.Tests.Messaging
 {
     /// <summary>
-    /// Tests for <see cref="InboxProcessor"/> and the <c>WithAutoInboxProcessing</c> registration
-    /// extension: a message published into a module's own inbox is picked up on the next clock
-    /// tick and dispatched through that module's notification pipeline - end to end, the same path
-    /// an <see cref="IntegrationEventToCommandHandler{TEvent, TCommand}"/> is built for.
+    /// Tests for <see cref="InboxProcessor"/>, a Host's message pump, and its registration: a message
+    /// published into a module's own inbox is picked up and dispatched through that module's
+    /// notification pipeline - end to end, the same path an
+    /// <see cref="IntegrationEventToCommandHandler{TEvent, TCommand}"/> is built for.
     /// </summary>
     public sealed class InboxProcessorTests
     {
@@ -96,8 +96,8 @@ namespace Polochon.Tests.Messaging
         }
 
         /// <summary>The default clock is documented as one second.</summary>
-        [Fact]
-        public void DefaultClock_IsOneSecond()
+        [Fact(DisplayName = "The default clock is one second")]
+        public void DefaultClockIsOneSecond()
         {
             Assert.Equal(TimeSpan.FromSeconds(1), InboxProcessor.DefaultClock);
         }
@@ -107,8 +107,8 @@ namespace Polochon.Tests.Messaging
         /// is drained on the next clock tick and dispatched through the module's notification
         /// pipeline, ending up at the mapped command's own handler.
         /// </summary>
-        [Fact]
-        public async Task ExecuteAsync_DrainsInboxOnClockTick_AndDispatchesMappedCommand()
+        [Fact(DisplayName = "The pump dispatches a message of its inbox to the mapped command's handler")]
+        public async Task PumpDispatchesMappedCommand()
         {
             await using var module = new FakeModule();
             await module.InitializeAsync();
@@ -163,53 +163,108 @@ namespace Polochon.Tests.Messaging
             Assert.Contains(nameof(IntegrationEventHandlingException), waiting.LastError, StringComparison.Ordinal);
         }
 
-        /// <summary><c>WithAutoInboxProcessing</c> registers an <see cref="InboxProcessor"/> as a host-level hosted service.</summary>
-        [Fact]
-        public void WithAutoInboxProcessing_RegistersInboxProcessor_AsAHostedService()
+        /// <summary>A module run as a Host gets a message pump on its inbox, by default.</summary>
+        [Fact(DisplayName = "A Host gets a message pump on its inbox by default")]
+        public void HostGetsAMessagePumpByDefault()
         {
             var services = new ServiceCollection();
             services.AddLogging();
-            _ = services.AddPolochon(p => p.Host<FakeModule>(h => h.WithAutoInboxProcessing(TimeSpan.FromMilliseconds(5))));
+            _ = services.AddPolochon(p => p.Host<FakeModule>());
 
             using var provider = services.BuildServiceProvider();
 
-            Assert.Contains(provider.GetServices<IHostedService>(), hostedService => hostedService is InboxProcessor);
+            _ = Assert.Single(provider.GetServices<IHostedService>().OfType<InboxProcessor>());
         }
 
-        /// <summary><c>WithAutoInboxProcessing</c> returns the same builder instance for chaining.</summary>
-        [Fact]
-        public void WithAutoInboxProcessing_ReturnsSameBuilderInstance()
+        /// <summary><c>WithoutInboxProcessing</c> turns a Host's message pump off, and returns the same builder.</summary>
+        [Fact(DisplayName = "WithoutInboxProcessing turns the message pump off and returns the same builder")]
+        public void WithoutInboxProcessingTurnsThePumpOff()
         {
+            var services = new ServiceCollection();
+            services.AddLogging();
             IHostedModuleBuilder? builder = null;
             IHostedModuleBuilder? result = null;
 
-            _ = new ServiceCollection().AddPolochon(p => p.Host<FakeModule>(h =>
+            _ = services.AddPolochon(p => p.Host<FakeModule>(h =>
             {
                 builder = h;
-                result = h.WithAutoInboxProcessing();
+                result = h.WithoutInboxProcessing();
             }));
 
             Assert.NotNull(builder);
             Assert.Same(builder, result);
+            using var provider = services.BuildServiceProvider();
+            Assert.Empty(provider.GetServices<IHostedService>().OfType<InboxProcessor>());
         }
 
-        /// <summary>In-process mode reads the inbox once at startup, then only when a message is delivered.</summary>
-        [Fact(DisplayName = "In-process mode reads the inbox once at startup, then only when a message is delivered")]
-        public async Task InProcessModeReadsInboxOnlyOnStartupAndDelivery()
+        /// <summary><c>WithInboxProcessing</c> tunes the message pump, which stays on, and returns the same builder.</summary>
+        [Fact(DisplayName = "WithInboxProcessing tunes the message pump and returns the same builder")]
+        public void WithInboxProcessingKeepsThePump()
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            IHostedModuleBuilder? builder = null;
+            IHostedModuleBuilder? result = null;
+
+            _ = services.AddPolochon(p => p.Host<FakeModule>(h =>
+            {
+                builder = h;
+                result = h.WithInboxProcessing(new InboxProcessingOptions { Clock = TimeSpan.FromSeconds(5) });
+            }));
+
+            Assert.NotNull(builder);
+            Assert.Same(builder, result);
+            using var provider = services.BuildServiceProvider();
+            _ = Assert.Single(provider.GetServices<IHostedService>().OfType<InboxProcessor>());
+        }
+
+        /// <summary>A Host's inbox processing is configured once.</summary>
+        [Fact(DisplayName = "Configuring a Host's inbox processing twice throws")]
+        public void InboxProcessingConfiguredTwiceThrows()
+        {
+            var exception = Assert.Throws<InvalidOperationException>(() => new ServiceCollection().AddPolochon(p => p
+                .Host<FakeModule>(h => h.WithoutInboxProcessing().WithInboxProcessing(new InboxProcessingOptions()))));
+
+            Assert.Contains("already configured", exception.Message, StringComparison.Ordinal);
+        }
+
+        /// <summary>A durable inbox is read when the pump starts, on its clock, and on every delivery.</summary>
+        [Fact(DisplayName = "The pump of a durable inbox reads it on startup and on its clock")]
+        public async Task DurableInboxIsPolledOnItsClock()
+        {
+            await using var module = new CountingModule();
+            await module.InitializeAsync();
+            var inbox = (CountingInbox)module.GetRequiredService<IInbox>();
+
+            var processor = new InboxProcessor(module, new InboxProcessingOptions { Clock = TimeSpan.FromMilliseconds(20) }, NullLogger<InboxProcessor>.Instance);
+            await processor.StartAsync(CancellationToken.None);
+            try
+            {
+                await WaitUntilAsync(() => inbox.ReadCount >= 3);
+
+                Assert.True(inbox.ReadCount >= 3);
+            }
+            finally
+            {
+                await processor.StopAsync(CancellationToken.None);
+            }
+        }
+
+        /// <summary>A delivery of this process wakes the pump of a durable inbox before its clock.</summary>
+        [Fact(DisplayName = "A delivery wakes the pump of a durable inbox before its clock")]
+        public async Task DeliveryWakesTheDurableInboxPump()
         {
             await using var module = new CountingModule();
             await module.InitializeAsync();
             var inbox = (CountingInbox)module.GetRequiredService<IInbox>();
             var recorder = module.GetRequiredService<Recorder>();
 
-            var processor = new InboxProcessor(module, new InboxProcessingOptions { Mode = InboxProcessingMode.InProcess }, NullLogger<InboxProcessor>.Instance);
+            var processor = new InboxProcessor(module, new InboxProcessingOptions { Clock = TimeSpan.FromMinutes(10) }, NullLogger<InboxProcessor>.Instance);
             await processor.StartAsync(CancellationToken.None);
             try
             {
                 await WaitUntilAsync(() => inbox.ReadCount >= 1);
-
-                // Many polling clocks' worth of idle time: an in-process processor must not read.
-                await Task.Delay(300);
+                await Task.Delay(100);
                 Assert.Equal(1, inbox.ReadCount);
 
                 await module.Inbox.PublishMessageAsync(new TestIntegrationEvent("delivered"), CancellationToken.None);
@@ -224,9 +279,9 @@ namespace Polochon.Tests.Messaging
             }
         }
 
-        /// <summary>In-process mode processes messages already in the inbox when it starts.</summary>
-        [Fact(DisplayName = "In-process mode processes messages already in the inbox when it starts")]
-        public async Task InProcessModeProcessesMessagesLeftInInboxAtStartup()
+        /// <summary>The pump processes messages already in the inbox when it starts.</summary>
+        [Fact(DisplayName = "The pump processes messages already in the inbox when it starts")]
+        public async Task PumpProcessesMessagesLeftInInboxAtStartup()
         {
             await using var module = new FakeModule();
             await module.InitializeAsync();
@@ -234,7 +289,7 @@ namespace Polochon.Tests.Messaging
             // Written straight to the inbox, as a previous run would have left it: no signal raised.
             await module.GetRequiredService<IInboxWriter>().PublishMessageAsync(new TestIntegrationEvent("left-over"), CancellationToken.None);
 
-            var processor = new InboxProcessor(module, new InboxProcessingOptions { Mode = InboxProcessingMode.InProcess }, NullLogger<InboxProcessor>.Instance);
+            var processor = new InboxProcessor(module, new InboxProcessingOptions(), NullLogger<InboxProcessor>.Instance);
             await processor.StartAsync(CancellationToken.None);
             try
             {
@@ -249,15 +304,18 @@ namespace Polochon.Tests.Messaging
             }
         }
 
-        /// <summary>In-process mode without idle sweep leaves an unsignaled message until the next delivery.</summary>
-        [Fact(DisplayName = "In-process mode without idle sweep leaves an unsignaled message until the next delivery")]
-        public async Task InProcessModeWithoutIdleSweepWaitsForNextDelivery()
+        /// <summary>
+        /// An in-memory inbox is not polled: a message written without a delivery's signal waits for the next
+        /// delivery (or the idle sweep), whatever the clock.
+        /// </summary>
+        [Fact(DisplayName = "The pump of an in-memory inbox does not poll it")]
+        public async Task MemoryInboxIsNotPolled()
         {
             await using var module = new FakeModule();
             await module.InitializeAsync();
             var recorder = module.GetRequiredService<Recorder>();
 
-            var processor = new InboxProcessor(module, new InboxProcessingOptions { Mode = InboxProcessingMode.InProcess }, NullLogger<InboxProcessor>.Instance);
+            var processor = new InboxProcessor(module, new InboxProcessingOptions { Clock = TimeSpan.FromMilliseconds(10) }, NullLogger<InboxProcessor>.Instance);
             await processor.StartAsync(CancellationToken.None);
             try
             {
@@ -278,15 +336,15 @@ namespace Polochon.Tests.Messaging
             }
         }
 
-        /// <summary>In-process mode with idle sweep reads an unsignaled message once idle.</summary>
-        [Fact(DisplayName = "In-process mode with idle sweep reads an unsignaled message once idle")]
-        public async Task InProcessModeWithIdleSweepReadsUnsignaledMessage()
+        /// <summary>The idle sweep reads an in-memory inbox once idle, for messages no delivery signaled.</summary>
+        [Fact(DisplayName = "The idle sweep reads an in-memory inbox once idle")]
+        public async Task IdleSweepReadsUnsignaledMessage()
         {
             await using var module = new FakeModule();
             await module.InitializeAsync();
             var recorder = module.GetRequiredService<Recorder>();
 
-            var options = new InboxProcessingOptions { Mode = InboxProcessingMode.InProcess, IdleSweep = TimeSpan.FromMilliseconds(50) };
+            var options = new InboxProcessingOptions { IdleSweep = TimeSpan.FromMilliseconds(50) };
             var processor = new InboxProcessor(module, options, NullLogger<InboxProcessor>.Instance);
             await processor.StartAsync(CancellationToken.None);
             try
@@ -303,39 +361,16 @@ namespace Polochon.Tests.Messaging
             }
         }
 
-        /// <summary>Polling mode set through options reads the inbox on its clock.</summary>
-        [Fact(DisplayName = "Polling mode set through options reads the inbox on its clock")]
-        public async Task PollingModeThroughOptionsReadsOnClock()
-        {
-            await using var module = new FakeModule();
-            await module.InitializeAsync();
-            var recorder = module.GetRequiredService<Recorder>();
-
-            var options = new InboxProcessingOptions { Mode = InboxProcessingMode.Polling, Clock = TimeSpan.FromMilliseconds(20) };
-            var processor = new InboxProcessor(module, options, NullLogger<InboxProcessor>.Instance);
-            await processor.StartAsync(CancellationToken.None);
-            try
-            {
-                await module.GetRequiredService<IInboxWriter>().PublishMessageAsync(new TestIntegrationEvent("polled"), CancellationToken.None);
-                await WaitUntilAsync(() => recorder.Received.Count == 1);
-
-                Assert.Equal(["polled"], recorder.Received);
-            }
-            finally
-            {
-                await processor.StopAsync(CancellationToken.None);
-            }
-        }
-
-        /// <summary>Inbox processing options default to polling on the default clock without idle sweep.</summary>
-        [Fact(DisplayName = "Inbox processing options default to polling on the default clock without idle sweep")]
-        public void InboxProcessingOptionsDefaultToPolling()
+        /// <summary>The processing options' defaults.</summary>
+        [Fact(DisplayName = "Inbox processing options have documented defaults")]
+        public void InboxProcessingOptionsDefaults()
         {
             var options = new InboxProcessingOptions();
 
-            Assert.Equal(InboxProcessingMode.Polling, options.Mode);
             Assert.Equal(InboxProcessor.DefaultClock, options.Clock);
-            Assert.Null(options.IdleSweep);
+            Assert.Equal(TimeSpan.FromMinutes(1), options.IdleSweep);
+            Assert.Equal(TimeSpan.FromSeconds(5), options.RetryDelay);
+            Assert.Equal(InboxProcessingOptions.DefaultMaxConsecutiveFailures, options.MaxConsecutiveFailures);
         }
 
         /// <summary>Invalid inbox processing options are rejected.</summary>
@@ -346,9 +381,8 @@ namespace Polochon.Tests.Messaging
 
             InboxProcessingOptions[] invalid =
             [
-                new() { Mode = InboxProcessingMode.Polling, Clock = TimeSpan.Zero },
-                new() { Mode = InboxProcessingMode.InProcess, IdleSweep = TimeSpan.FromSeconds(-1) },
-                new() { Mode = (InboxProcessingMode)42 },
+                new() { Clock = TimeSpan.Zero },
+                new() { IdleSweep = TimeSpan.FromSeconds(-1) },
                 new() { RetryDelay = TimeSpan.Zero },
                 new() { MaxConsecutiveFailures = 0 },
             ];
@@ -356,42 +390,11 @@ namespace Polochon.Tests.Messaging
             foreach (var options in invalid)
             {
                 _ = Assert.Throws<ArgumentOutOfRangeException>(() => new InboxProcessor(module, options, NullLogger<InboxProcessor>.Instance));
-                _ = Assert.Throws<ArgumentOutOfRangeException>(() => new ServiceCollection().AddPolochon(p => p.Host<FakeModule>(h => h.WithAutoInboxProcessing(options))));
+                _ = Assert.Throws<ArgumentOutOfRangeException>(() => new ServiceCollection().AddPolochon(p => p.Host<FakeModule>(h => h.WithInboxProcessing(options))));
             }
 
             _ = Assert.Throws<ArgumentNullException>(() => new InboxProcessor(module, (InboxProcessingOptions)null!, NullLogger<InboxProcessor>.Instance));
-            _ = Assert.Throws<ArgumentNullException>(() => new ServiceCollection().AddPolochon(p => p.Host<FakeModule>(h => h.WithAutoInboxProcessing((InboxProcessingOptions)null!))));
-        }
-
-        /// <summary>Polling mode ignores the idle sweep and in-process mode ignores the clock.</summary>
-        [Fact(DisplayName = "Polling mode ignores the idle sweep and in-process mode ignores the clock")]
-        public async Task EachModeIgnoresTheOtherModeSetting()
-        {
-            await using var module = new FakeModule();
-
-            _ = new InboxProcessor(module, new InboxProcessingOptions { Mode = InboxProcessingMode.Polling, IdleSweep = TimeSpan.Zero }, NullLogger<InboxProcessor>.Instance);
-            _ = new InboxProcessor(module, new InboxProcessingOptions { Mode = InboxProcessingMode.InProcess, Clock = TimeSpan.Zero }, NullLogger<InboxProcessor>.Instance);
-        }
-
-        /// <summary>WithAutoInboxProcessing with options registers an inbox processor and returns the same builder.</summary>
-        [Fact(DisplayName = "WithAutoInboxProcessing with options registers an inbox processor and returns the same builder")]
-        public void WithAutoInboxProcessingOptionsRegistersInboxProcessor()
-        {
-            var services = new ServiceCollection();
-            services.AddLogging();
-            IHostedModuleBuilder? builder = null;
-            IHostedModuleBuilder? result = null;
-
-            _ = services.AddPolochon(p => p.Host<FakeModule>(h =>
-            {
-                builder = h;
-                result = h.WithAutoInboxProcessing(new InboxProcessingOptions { Mode = InboxProcessingMode.InProcess });
-            }));
-
-            Assert.NotNull(builder);
-            Assert.Same(builder, result);
-            using var provider = services.BuildServiceProvider();
-            Assert.Contains(provider.GetServices<IHostedService>(), hostedService => hostedService is InboxProcessor);
+            _ = Assert.Throws<ArgumentNullException>(() => new ServiceCollection().AddPolochon(p => p.Host<FakeModule>(h => h.WithInboxProcessing(null!))));
         }
 
         /// <summary>The inbox signal coalesces deliveries raised before a wait.</summary>
@@ -417,7 +420,7 @@ namespace Polochon.Tests.Messaging
             }
         }
 
-        /// <summary>In-memory inbox counting how often it is read, to tell polling from signaled reads.</summary>
+        /// <summary>An inbox counting how often it is read, taken for a durable one (it is no MemoryInbox).</summary>
         private sealed class CountingInbox : IInbox
         {
             private readonly MemoryInbox inner;

@@ -138,7 +138,7 @@ namespace Polochon.Tests.Persistence
         public void AddToContext(DbContext context, IReadOnlyCollection<IQueuedMessage> messages)
         {
             Contexts.Add(context);
-            Calls.AddRange(messages.Select(m => $"add:{((TestIntegrationEvent)m).Payload}"));
+            Calls.AddRange(messages.Select(m => $"add:{Payload(m)}"));
         }
 
         /// <inheritdoc/>
@@ -150,9 +150,16 @@ namespace Polochon.Tests.Persistence
         /// <inheritdoc/>
         public ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken)
         {
-            Calls.Add($"publish:{((TestIntegrationEvent)message).Payload}");
+            Calls.Add($"publish:{Payload(message)}");
             return ValueTask.CompletedTask;
         }
+
+        private static string Payload(IQueuedMessage message) => message switch
+        {
+            TestIntegrationEvent integrationEvent => integrationEvent.Payload,
+            Polochon.Tests.Workers.DoWork work => $"work:{work.Payload}",
+            _ => message.GetType().Name,
+        };
     }
 
     /// <summary>Makes every <c>SaveChanges</c> fail, to test what happens when a commit fails.</summary>

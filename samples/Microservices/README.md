@@ -40,7 +40,7 @@ Every host calls the same declarations ([`ShopModules.AddShopModules`](../Shop/S
 builder.Services.AddPolochon(p => p
     .AddShopModules(shop)                      // Declare<Catalog>, Declare<Orders>
     .WithoutEventBus()                         // Shop.EventBus relays the outboxes
-    .HostCatalog(h => h.WithAutoInboxProcessing()));
+    .HostCatalog());                         // its message pump reads the catalog's inbox
 ```
 
 A module's declaration holds its durable infrastructure, the same in every process:

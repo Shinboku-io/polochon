@@ -4,9 +4,9 @@ namespace Polochon.Messaging
 {
     /// <summary>
     /// The <see cref="IInboxWriter"/> a module exposes to the cross-module <see cref="EventBus"/>
-    /// (see <c>ModuleBase.Inbox</c>): delegates to the module's actual inbox - in-memory or
-    /// persistent - then raises the module's <see cref="InboxSignal"/>, so an in-process
-    /// <see cref="InboxProcessor"/> wakes up without polling.
+    /// (see <c>ModuleBase.Inbox</c> and <c>ModuleBase.WorkerInbox</c>): delegates to the module's actual
+    /// inbox - in-memory or persistent - then raises that inbox's <see cref="InboxSignal"/>, so its
+    /// <see cref="InboxProcessor"/> wakes up without waiting for its next poll.
     /// </summary>
     internal sealed class SignalingInboxWriter : IInboxWriter
     {

@@ -7,9 +7,17 @@ namespace Polochon.Messaging.AzureQueue
     /// of queues (inbox + poison queue).
     /// </summary>
     /// <remarks>
+    /// <para>
     /// <c>WithAzureQueueInbox</c> never changes the instance it is given: it reads the names a module
     /// gets from it, so one instance holding only <see cref="QueueEndpoint"/> can serve every module, each
-    /// getting queues named after it.
+    /// getting queues named after it - and serve a module's worker inbox pair too
+    /// (<c>m.WithWorker(w => w.WithAzureQueueInbox(options))</c>), whose unset names default to
+    /// <c>{module}-worker</c> and <c>{module}-worker-poison</c>.
+    /// </para>
+    /// <para>
+    /// A name set explicitly wins, for an inbox pair and a worker inbox pair alike: an instance with explicit
+    /// names serves one queue pair only. The host refuses to start when two queues share a name.
+    /// </para>
     /// </remarks>
     public class PersistentInboxOptions
     {
@@ -22,8 +30,9 @@ namespace Polochon.Messaging.AzureQueue
         /// <summary>
         /// The name of this module's inbox queue. When <c>null</c> (the default), <c>WithAzureQueueInbox</c>
         /// names it after the module, in kebab-case: <c>{module}-inbox</c>, e.g. <c>order-history-inbox</c>
-        /// for a module named <c>OrderHistory</c> (see <see cref="Abstractions.Modules.ModuleNames.ToKebabCase"/>).
-        /// Required when an <see cref="AzureQueueInbox"/> is created directly.
+        /// for a module named <c>OrderHistory</c> (see <see cref="Abstractions.Modules.ModuleNames.ToKebabCase"/>),
+        /// or <c>{module}-worker</c> for a worker inbox. Required when an <see cref="AzureQueueInbox"/> is
+        /// created directly.
         /// </summary>
         public string? InboxQueueName { get; set; }
 
@@ -31,7 +40,8 @@ namespace Polochon.Messaging.AzureQueue
         /// The name of this module's poison queue (see <see cref="AzureQueuePoisonQueue"/>), registered
         /// as the module's <see cref="IPoisonQueue"/> by <c>WithAzureQueueInbox</c>: where an invalid
         /// or abandoned message ends up. When <c>null</c> (the default), named after the module:
-        /// <c>{module}-poison</c>, e.g. <c>order-history-poison</c>. Required when an
+        /// <c>{module}-poison</c>, e.g. <c>order-history-poison</c>, or <c>{module}-worker-poison</c> for a
+        /// worker inbox's poison queue. Required when an
         /// <see cref="AzureQueuePoisonQueue"/> is created directly. Before 0.10 it defaulted to
         /// <c>error-queue</c>: set it to keep that queue.
         /// </summary>
@@ -82,12 +92,23 @@ namespace Polochon.Messaging.AzureQueue
         /// <param name="moduleName">The module's name.</param>
         /// <returns>A new instance; this one is unchanged.</returns>
         /// <exception cref="ArgumentException">A queue name is not a valid Azure Storage queue name.</exception>
-        internal PersistentInboxOptions For(string moduleName)
+        internal PersistentInboxOptions For(string moduleName) => For(moduleName, "inbox", "poison");
+
+        /// <summary>
+        /// A copy of these options for one module's worker inbox pair, its queue names filled in: those set
+        /// here, or <c>{module}-worker</c> and <c>{module}-worker-poison</c>. Checks every name against Azure's rules.
+        /// </summary>
+        /// <param name="moduleName">The module's name.</param>
+        /// <returns>A new instance; this one is unchanged.</returns>
+        /// <exception cref="ArgumentException">A queue name is not a valid Azure Storage queue name.</exception>
+        internal PersistentInboxOptions ForWorker(string moduleName) => For(moduleName, "worker", "worker-poison");
+
+        private PersistentInboxOptions For(string moduleName, string inboxSuffix, string poisonSuffix)
         {
             var copy = (PersistentInboxOptions)MemberwiseClone();
             var module = Abstractions.Modules.ModuleNames.ToKebabCase(moduleName);
-            copy.InboxQueueName = InboxQueueName ?? $"{module}-inbox";
-            copy.PoisonQueueName = PoisonQueueName ?? $"{module}-poison";
+            copy.InboxQueueName = InboxQueueName ?? $"{module}-{inboxSuffix}";
+            copy.PoisonQueueName = PoisonQueueName ?? $"{module}-{poisonSuffix}";
             AzureQueueNames.ThrowIfInvalid(copy.InboxQueueName, moduleName, nameof(InboxQueueName));
             AzureQueueNames.ThrowIfInvalid(copy.PoisonQueueName, moduleName, nameof(PoisonQueueName));
             return copy;

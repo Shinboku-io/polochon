@@ -3,20 +3,19 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Polochon.Abstractions.Messaging;
 using Polochon.Abstractions.Modules;
-using Polochon.Messaging;
 
 namespace Polochon.Modules
 {
     internal class LifecycleService : IHostedService
     {
         private readonly IEnumerable<IModularModule> modules;
-        private readonly IEnumerable<AutoInboxProcessing> automaticInboxes;
+        private readonly IEnumerable<ModuleRun> runs;
         private readonly ILogger<LifecycleService> logger;
 
-        public LifecycleService(IEnumerable<IModularModule> modules, IEnumerable<AutoInboxProcessing> automaticInboxes, ILogger<LifecycleService> logger)
+        public LifecycleService(IEnumerable<IModularModule> modules, IEnumerable<ModuleRun> runs, ILogger<LifecycleService> logger)
         {
             this.modules = modules;
-            this.automaticInboxes = automaticInboxes;
+            this.runs = runs;
             this.logger = logger;
         }
 
@@ -37,29 +36,32 @@ namespace Polochon.Modules
 
             ThrowIfQueuesAreShared(modules);
 
-            // An inbox nothing reads here fills up silently: say which ones wait for a drain.
-            foreach (var module in AutoInboxProcessing.ProcessedOnRequest(modules, automaticInboxes))
+            // Say how each module runs here: an inbox nothing reads here fills up silently.
+            var byType = runs.ToDictionary(run => run.ModuleType);
+            foreach (var module in modules)
             {
                 logger.LogInformation(
-                    "The inbox of module {Module} is not processed automatically in this process: it is processed when drained (DrainInboxesAsync, RunInboxDrainAsync), or add WithAutoInboxProcessing",
-                    module.Name);
+                    "Module {Module} runs here as: {Mode}",
+                    module.Name,
+                    byType.TryGetValue(module.GetType(), out var run) ? run.Describe() : "facade");
             }
         }
 
-        // A queue belongs to one module: two modules reading one inbox would each take the other's
-        // messages, and a shared dead-letter queue would requeue one module's messages into the other.
+        // A queue belongs to one module, and serves one purpose: two modules reading one inbox would each
+        // take the other's messages, a shared dead-letter queue would requeue one module's messages into
+        // the other, and an inbox shared with the module's worker inbox would mix events and worker messages.
         private static void ThrowIfQueuesAreShared(IEnumerable<IModularModule> modules)
         {
             var shared = modules
                 .SelectMany(module => (module is ModuleBase hosted ? hosted.ServiceProvider.GetServices<QueueLocation>() : []).Select(location => (Module: module.Name, Location: location)))
                 .GroupBy(x => (x.Location.Technology, x.Location.Address), new LocationComparer())
-                .FirstOrDefault(x => x.Select(y => y.Module).Distinct(StringComparer.Ordinal).Count() > 1);
+                .FirstOrDefault(x => x.Select(y => (y.Module, y.Location.Queue)).Distinct().Count() > 1);
 
             if (shared is not null)
             {
                 var uses = string.Join(", ", shared.Select(x => $"module '{x.Module}' ({x.Location.Queue})"));
                 throw new InvalidOperationException(
-                    $"The {shared.Key.Technology} queue {shared.Key.Address} is used by {uses}: give each module queues of its own (e.g. leave their names unset, so they are named after the module).");
+                    $"The {shared.Key.Technology} queue {shared.Key.Address} is used by {uses}: give each module queues of its own, one per purpose (e.g. leave their names unset, so they are named after the module and the queue).");
             }
         }
 

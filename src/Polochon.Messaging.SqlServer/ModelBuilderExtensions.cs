@@ -22,6 +22,12 @@ namespace Polochon.Messaging.SqlServer
         /// <summary>The poison queue table name used when none is given.</summary>
         public const string DefaultPoisonTableName = "PoisonMessages";
 
+        /// <summary>The worker inbox table name used when none is given.</summary>
+        public const string DefaultWorkerInboxTableName = "WorkerMessages";
+
+        /// <summary>The worker poison queue table name used when none is given.</summary>
+        public const string DefaultWorkerPoisonTableName = "WorkerPoisonMessages";
+
         /// <summary>The longest error text kept in <see cref="OutboxRecord.LastError"/>; longer ones are truncated.</summary>
         public const int MaxErrorLength = 2000;
 
@@ -178,6 +184,37 @@ namespace Polochon.Messaging.SqlServer
             naming.Validate();
 
             return MapInboxPair<InboxRecord, PoisonRecord>(modelBuilder, naming.TableName, naming.PoisonTableName, naming, nameof(configure));
+        }
+
+        /// <summary>
+        /// Maps the worker inbox table (<see cref="WorkerInboxRecord"/>) and its poison table
+        /// (<see cref="WorkerPoisonRecord"/>), with the indexes they rely on, as <see cref="AddPolochonInbox"/>
+        /// maps the inbox pair: for a module declaring a SQL Server worker inbox
+        /// (<c>m.WithWorker(w => w.WithSqlServerInbox&lt;TContext&gt;())</c>). Call it from
+        /// <c>OnModelCreating</c>, then add a migration.
+        /// </summary>
+        /// <remarks>
+        /// The tables are named <see cref="DefaultWorkerInboxTableName"/> and
+        /// <see cref="DefaultWorkerPoisonTableName"/> unless <paramref name="configure"/> renames them (its
+        /// <see cref="SqlServerInboxTables.TableName"/> and <see cref="SqlServerInboxTables.PoisonTableName"/>
+        /// start with these names). They follow the default schema unless <see cref="SqlServerTableNaming.Schema"/>
+        /// is set; modules sharing a database must not share them. The host refuses to start when two queues
+        /// use the same table.
+        /// </remarks>
+        /// <param name="modelBuilder">The module's model builder.</param>
+        /// <param name="configure">Names the tables, columns, indexes and keys; <c>null</c> for the defaults.</param>
+        /// <returns>The same model builder, for chaining.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="modelBuilder"/> is <c>null</c>.</exception>
+        /// <exception cref="ArgumentException">A table name or the schema is empty, or both tables have the same name.</exception>
+        public static ModelBuilder AddPolochonWorkerInbox(this ModelBuilder modelBuilder, Action<SqlServerInboxTables>? configure = null)
+        {
+            ArgumentNullException.ThrowIfNull(modelBuilder);
+
+            var naming = new SqlServerInboxTables { TableName = DefaultWorkerInboxTableName, PoisonTableName = DefaultWorkerPoisonTableName };
+            configure?.Invoke(naming);
+            naming.Validate();
+
+            return MapInboxPair<WorkerInboxRecord, WorkerPoisonRecord>(modelBuilder, naming.TableName, naming.PoisonTableName, naming, nameof(configure));
         }
 
         /// <summary>

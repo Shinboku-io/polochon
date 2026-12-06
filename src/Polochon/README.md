@@ -55,24 +55,23 @@ Commands follow the same shape with `ICommand` and `ICommandHandler<TCommand>`, 
 
 ```csharp
 builder.Services.AddPolochon(p => p
-    // Every host applies a module's declaration: its durable infrastructure.
+    // Every host applies a module's declaration: its infrastructure.
     .Declare<OrdersModule>(m => m
         .WithAzureQueueInbox(ordersInbox)                         // Polochon.Messaging.AzureQueue
         .WithSqlServer<OrdersDbContext>(connectionString)          // Polochon.Persistence.SqlServer
         .WithSqlServerOutbox<OrdersDbContext>()                    // Polochon.Messaging.SqlServer
         .WithQueueAdministration<OperatorsOnlyPolicy>())           // let a dashboard manage its queues
-    // Only the host running the module configures what applies where it runs.
+    // Only the host running the module configures what applies where it runs (its inbox pump is on by default).
     .Host<OrdersModule>(h => h
         .WithOptions(ordersOptions)                                // settings, inside the module
         .WithFeatureManagement()                                   // the host's feature flags
-        .WithAutoInboxProcessing()                                 // handle the events delivered to it
         .ConfigureModule((services, module, host) => services.AddSingleton<IClock, SystemClock>())));
 ```
 
-- Declared and hosted, a module runs with its declaration. Declared only, it is a **facade**: this process's event bus delivers the events it handles to its inbox, and refuses its commands and queries. Hosted only, it is a **local** module, with in-memory queues by default, for a host that runs the event bus and knows no facade.
+- Declared and run, as a Host (`p.Host<T>`) or a Worker (`p.Worker<T>`, which processes the module's worker inbox only), a module runs with its declaration; never both ways in one process. Declared only, it is a **facade**: this process's event bus delivers the events it handles to its inbox, and refuses its commands and queries. Hosted only, it is a **local** module, with in-memory queues by default, for a host that runs the event bus and knows no facade. A queue pair a declaration does not choose is in memory.
 - **Every host must know every module.** Write the declarations once, in an extension method on `PolochonBuilder`, and call it from every host.
 - `p.WithoutEventBus()` leaves relaying to another process: the modules hosted here then need durable outboxes.
-- Misconfigurations fail at startup, naming the module: a queue replaced on the host of a declared module, an in-memory inbox or poison queue on a declared module, and more.
+- Misconfigurations fail at startup, naming the module: a queue replaced on the host of a declared module, an in-memory worker inbox, an in-memory inbox nothing reads where the event bus runs, and more.
 
 ## Messaging
 
@@ -80,7 +79,8 @@ Integration events raised by an aggregate go to the module's outbox when its uni
 
 - **Monitoring:** `IOutboxMonitor` (and its `ErrorQueue`), `IInboxMonitor` and `IPoisonQueueMonitor`, resolved from the module, count, page through, abandon, delete, requeue and purge messages.
 - **Administration:** `GetQueueStatisticsQuery`, `PeekQueueMessagesQuery`, `AbandonQueueMessageCommand`, `DeleteErrorMessageCommand`, `RequeueErrorMessageCommand` and `PurgeErrorQueueCommand` go through `IPolochonDispatcher` to the module they name. A module rejects them until `WithQueueAdministration<TPolicy>()` gives it the application's `IQueueAdministrationPolicy`.
-- **Inbox processing:** `WithAutoInboxProcessing()` processes a module's inbox until the process stops. Otherwise it is processed on request: `host.RunInboxDrainAsync()` is the whole program of a job that drains the inboxes once and returns an exit code; `DrainInboxesAsync()` and `DrainInboxAsync<TModule>()` drain from a running host.
+- **Inbox processing:** a Host's message pump processes its module's inbox until the process stops. With `WithoutInboxProcessing()`, it is processed on request: `host.RunInboxDrainAsync()` is the whole program of a job that drains the inboxes once and returns an exit code; `DrainInboxesAsync()` and `DrainInboxAsync<TModule>()` drain from a running host.
+- **Worker messages:** a module sends itself `IWorkerMessage`s (from its entities, `IWorkerMessageSender` or `IntegrationEventToWorkerMessageHandler<,>`); the event bus relays them to its own worker inbox (`m.WithWorker(...)`), and a Worker handles them with `IWorkerMessageHandler<T>`: `host.RunWorkerAsync()` drains once and returns an exit code, `DrainWorkersAsync()` drains from a running host, `WithContinuousProcessing()` processes until the process stops.
 
 The default queues are in memory. Durable ones come in the same pairs, each pair in one technology: `Polochon.Messaging.SqlServer` (outbox and its error queue) and `Polochon.Messaging.AzureQueue` (inbox and its poison queue).
 

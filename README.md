@@ -124,8 +124,9 @@ public sealed class GreetingEndpoint
 
 Modules talk to each other through integration events (see [Persistence](#persistence-unit-of-work-domain-and-integration-events)): a module writes them to its **outbox**, the **event bus** relays them to the **inbox** of every module handling them, and each module processes its inbox. In one process, all of this can live in memory. Split over several processes, each process must know where every module's inbox and outbox are. `AddPolochon(p => ...)` describes it with two verbs:
 
-- `p.Declare<TModule>(m => ...)` describes a module and its **durable infrastructure**: its inbox, outbox, queues and database. Every process that knows the module applies the declaration. It ends by choosing the module's durable inbox (`m.WithAzureQueueInbox(options)`, or `m.WithDurableInbox(...)` for an inbox of your own), since other processes reach the module through it.
-- `p.Host<TModule>(h => ...)` **runs** the module in this process, with what applies only where it runs: `WithAutoInboxProcessing`, `WithOptions`, `WithFeatureManagement`, `ConfigureModule`.
+- `p.Declare<TModule>(m => ...)` describes a module and its **infrastructure**: its inbox, outbox, worker inbox (`m.WithWorker(...)`, see [Workers](#workers-and-worker-messages)) and database. Every process that knows the module applies the declaration. A queue pair it does not choose is the in-memory one (`m.WithAzureQueueInbox(options)`, `m.WithSqlServerOutbox<TContext>()`, or `m.WithDurableInbox(...)` for an inbox of your own).
+- `p.Host<TModule>(h => ...)` **runs** the module in this process as a Host - its commands, queries and inbox - with what applies only where it runs: `WithoutInboxProcessing`, `WithOptions`, `WithFeatureManagement`, `ConfigureModule`.
+- `p.Worker<TModule>(w => ...)` runs it as a Worker instead: it processes the module's worker inbox only. One process never runs a module both ways.
 
 ```csharp
 // Shared by every host, e.g. in a project of its own:
@@ -143,18 +144,18 @@ public static PolochonBuilder AddShopModules(this PolochonBuilder p, ShopSetting
 // The catalog's host:
 builder.Services.AddPolochon(p => p
     .AddShopModules(settings)
-    .Host<CatalogModule>(h => h.WithAutoInboxProcessing()));
+    .Host<CatalogModule>());
 ```
 
 **Every host MUST know every module**, as a module it runs or as a facade. Write the declarations once, in an extension method on `PolochonBuilder`, and call it from every host. An event bus delivers a new message to the modules it knows that handle the event: a module it does not know is not a destination, and never gets that event. (A message already retried for a module keeps it: an event bus that does not know that module retries the message for it, logging an error, until one that knows it relays it.)
 
 ### Three kinds of module
 
-| Declared | Hosted | The module is | In this process |
+| Declared | Run (Host or Worker) | The module is | In this process |
 |---|---|---|---|
-| Yes | Yes | **hosted** | It runs, with its declaration's infrastructure. |
-| Yes | No | a **facade** | It doesn't run. The event bus delivers the events it handles to its inbox; its commands and queries are refused, naming the module. |
-| No | Yes | **local** | It runs, known to this process only, with any infrastructure (in memory by default), configured on its host builder. |
+| Yes | Yes | **run** | It runs as a Host or a Worker, with its declaration's infrastructure. |
+| Yes | No | a **facade** | It doesn't run. The event bus delivers the events it handles to its inbox, and its worker messages to its worker inbox; its commands and queries are refused, naming the module. |
+| No | Host | **local** | It runs, known to this process only, with any infrastructure (in memory by default), configured on its host builder, and no worker inbox. |
 
 ### What a facade is
 
@@ -170,36 +171,51 @@ A facade is how a process knows a module it doesn't run. It knows which integrat
 
 When `AddPolochon` runs:
 
-- `AddPolochon` is called once per host; a module is declared once and hosted once.
+- `AddPolochon` is called once per host; a module is declared once, and run once, as a Host or a Worker, never both.
+- A Worker's module is declared with a worker inbox (`WithWorker`).
 - A local module needs a self-contained host: one that runs the event bus and knows no facade. Other processes would not know it.
 
 When the host starts, a module fails, naming itself, when:
 
-- it is declared and its host's callbacks replace a queue its declaration set: configure infrastructure in `Declare`, which every process applies;
-- it is declared and its inbox or its poison queue is the in-memory one. A custom durable inbox (`WithDurableInbox`) needs a durable poison queue of the same technology, registered with `ConfigureInfrastructure` before it;
-- its host runs `WithoutEventBus()` and its outbox is the in-memory one, which the process relaying it could not read;
-- two modules have the same name.
+- it is declared and its Host's or Worker's callbacks replace a queue its declaration set: configure infrastructure in `Declare`, which every process applies;
+- it is declared with a durable inbox and the in-memory poison queue. A custom durable inbox (`WithDurableInbox`) needs a durable poison queue of the same technology, registered with `ConfigureInfrastructure` before it;
+- its worker inbox or worker poison queue is an in-memory one: the worker inbox pair is always durable;
+- it is a facade or a Worker in a process running the event bus, and its inbox is the in-memory one: nothing would read the events delivered there;
+- it runs (Host or Worker) in a process `WithoutEventBus()` and its outbox is the in-memory one, which the process relaying it could not read;
+- it is local and has worker message handlers: declare it with a worker inbox and run a Worker for it;
+- two modules have the same name, or two queues the same address.
 
 ### Inbox processing
 
-A module's inbox is processed either automatically or on request:
+A Host processes its module's inbox with a **message pump**, on by default: it reads the inbox when the process starts, each time this process delivers to it, and, for a durable inbox, every second (`h.WithInboxProcessing(new InboxProcessingOptions { Clock = ... })` tunes it). An in-memory inbox is not polled: only this process delivers to it.
 
-- **Automatically**: `h.WithAutoInboxProcessing()` reads it until the process stops, on a clock (`InboxProcessingMode.Polling`, the default), or only when this process delivers to it (`InboxProcessingMode.InProcess`, for a monolith):
+Turn the pump off with `h.WithoutInboxProcessing()` where another process handles the module's events, or to process the inbox on request, e.g. in a job started when the inbox has messages (an Azure Container Apps job scaled by KEDA on the queue):
 
-  ```csharp
-  p.Host<OrdersModule>(h => h.WithAutoInboxProcessing(new InboxProcessingOptions
-  {
-      Mode = InboxProcessingMode.InProcess,
-      IdleSweep = TimeSpan.FromMinutes(5),
-  }));
-  ```
+- `host.RunInboxDrainAsync()` is the whole program of such a job: it starts the host, drains the inbox of every Host whose pump is off, relays what their handlers published, stops the host, and returns the exit code (`0` every message handled, `1` a message failed or a queue could not be used, `2` it could not run, or no Host has its pump off);
+- `services.DrainInboxesAsync()` does the same on a host already started, and returns each module's result;
+- `services.DrainInboxAsync<TModule>()` drains one module's inbox.
 
-- **On request**, for a host started when the inbox has messages (e.g. an Azure Container Apps job scaled by KEDA on the queue):
-  - `host.RunInboxDrainAsync()` is the whole program of such a job: it starts the host, drains the inbox of every module it runs whose inbox is not processed automatically, relays what their handlers published, stops the host, and returns the exit code (`0` every message handled, `1` a message failed or a queue could not be used, `2` it could not run);
-  - `services.DrainInboxesAsync()` does the same on a host already started, and returns each module's result;
-  - `services.DrainInboxAsync<TModule>()` drains one module's inbox.
+A drain relays only when the host runs the event bus, and refuses a facade, a Worker, or a Host whose pump is on. At startup, the host logs how it runs each module.
 
-  A drain relays only when the host runs the event bus, and refuses a facade or a module processed automatically. At startup, the host logs each module whose inbox is not processed automatically.
+### Workers and worker messages
+
+Some work needs rights the processes serving requests must not have. A module sends itself a **worker message** (`IWorkerMessage`, a type internal to the module), which a **Worker** process handles:
+
+```csharp
+p.Declare<MonitoringModule>(m => m
+    .WithAzureQueueInbox(queues)                         // inbox pair
+    .WithSqlServer<MonitoringDb>(cs)
+    .WithSqlServerOutbox<MonitoringDb>()                 // outbox pair
+    .WithWorker(w => w.WithAzureQueueInbox(queues)));    // worker inbox pair: monitoring-worker, monitoring-worker-poison
+
+p.Host<MonitoringModule>();     // web front: commands, queries, inbox
+p.Worker<MonitoringModule>();   // job: return await host.RunWorkerAsync();
+```
+
+- A command's entities raise worker messages (`AddWorkerMessage`, through `IWorkerMessageSource`): the unit of work saves them through the outbox, in the commit's transaction. Elsewhere, `IWorkerMessageSender.SendAsync` writes one to the outbox at once, and `IntegrationEventToWorkerMessageHandler<TEvent, TMessage>` maps an integration event to one.
+- The event bus relays a worker message to the worker inbox of the module that sent it, never to another module.
+- A Worker handles them with `IWorkerMessageHandler<TMessage>`, registered only in Worker mode, with the module's `ConfigureWorkerServices`; a Host builds neither. `host.RunWorkerAsync()` drains the worker inbox once and returns an exit code (`0`, `1`, `2` as above); `services.DrainWorkersAsync()` drains from a running host; `w.WithContinuousProcessing()` processes it until the process stops instead.
+- The worker inbox pair is always durable: `WithWorker` offers `WithAzureQueueInbox`, `WithSqlServerInbox<TContext>` (tables mapped by `modelBuilder.AddPolochonWorkerInbox()`) and `WithDurableInbox`. In the module's container, its queues are keyed services (`PolochonQueueKeys.Worker`) of the usual contracts.
 
 ## Message scope: return fully resolved objects
 

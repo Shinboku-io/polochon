@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Polochon.Abstractions.CQRS;
+using Polochon.Abstractions.Messaging;
 using Polochon.Abstractions.Messaging.Administration;
 using Polochon.Abstractions.Results;
 
@@ -27,7 +28,7 @@ namespace Polochon.Messaging.Administration
 
         private async ValueTask ValidateAsync(TRequest request, CancellationToken cancellationToken)
         {
-            var errors = Check(request);
+            var errors = Check(request, services.GetKeyedService<IInboxMonitor>(PolochonQueueKeys.Worker) is not null);
             if (errors.Count > 0)
             {
                 throw new MessageValidationException(errors);
@@ -50,38 +51,46 @@ namespace Polochon.Messaging.Administration
             }
         }
 
-        private static List<ValidationError> Check(TRequest request)
+        private static List<ValidationError> Check(TRequest request, bool hasWorkerInbox)
         {
             var errors = new List<ValidationError>();
             switch (request)
             {
                 case PeekQueueMessagesQuery peek:
                     Require(errors, Enum.IsDefined(peek.Queue), "Queue", $"Unknown queue '{peek.Queue}'.");
+                    RequireWorkerInbox(errors, peek.Queue, hasWorkerInbox, request.Module);
                     Require(errors, peek.PageSize is >= 1 and <= PeekQueueMessagesQuery.MaxPageSize, "PageSize", $"The page size must be between 1 and {PeekQueueMessagesQuery.MaxPageSize}.");
                     break;
                 case AbandonQueueMessageCommand abandon:
-                    Require(errors, abandon.Queue is ModuleQueue.Outbox or ModuleQueue.Inbox, "Queue", "Only an outbox or inbox message can be abandoned; delete a dead-letter queue message instead.");
+                    Require(errors, abandon.Queue is ModuleQueue.Outbox or ModuleQueue.Inbox or ModuleQueue.WorkerInbox, "Queue", "Only an outbox, inbox or worker inbox message can be abandoned; delete a dead-letter queue message instead.");
+                    RequireWorkerInbox(errors, abandon.Queue, hasWorkerInbox, request.Module);
                     RequireId(errors, abandon.MessageId);
                     Require(errors, !string.IsNullOrWhiteSpace(abandon.Reason), "Reason", "A reason is required: it is kept as the message's error.");
                     break;
                 case DeleteErrorMessageCommand delete:
-                    RequireDeadLetterQueue(errors, delete.Queue);
+                    RequireDeadLetterQueue(errors, delete.Queue, hasWorkerInbox, request.Module);
                     RequireId(errors, delete.MessageId);
                     break;
                 case RequeueErrorMessageCommand requeue:
-                    RequireDeadLetterQueue(errors, requeue.Queue);
+                    RequireDeadLetterQueue(errors, requeue.Queue, hasWorkerInbox, request.Module);
                     RequireId(errors, requeue.MessageId);
                     break;
                 case PurgeErrorQueueCommand purge:
-                    RequireDeadLetterQueue(errors, purge.Queue);
+                    RequireDeadLetterQueue(errors, purge.Queue, hasWorkerInbox, request.Module);
                     break;
             }
 
             return errors;
         }
 
-        private static void RequireDeadLetterQueue(List<ValidationError> errors, ModuleQueue queue)
-            => Require(errors, queue is ModuleQueue.OutboxErrors or ModuleQueue.PoisonQueue, "Queue", "Only a dead-letter queue (OutboxErrors or PoisonQueue) holds messages to delete, requeue or purge.");
+        private static void RequireDeadLetterQueue(List<ValidationError> errors, ModuleQueue queue, bool hasWorkerInbox, string module)
+        {
+            Require(errors, queue is ModuleQueue.OutboxErrors or ModuleQueue.PoisonQueue or ModuleQueue.WorkerPoisonQueue, "Queue", "Only a dead-letter queue (OutboxErrors, PoisonQueue or WorkerPoisonQueue) holds messages to delete, requeue or purge.");
+            RequireWorkerInbox(errors, queue, hasWorkerInbox, module);
+        }
+
+        private static void RequireWorkerInbox(List<ValidationError> errors, ModuleQueue queue, bool hasWorkerInbox, string module)
+            => Require(errors, hasWorkerInbox || queue is not (ModuleQueue.WorkerInbox or ModuleQueue.WorkerPoisonQueue), "Queue", $"Module '{module}' declares no worker inbox.");
 
         private static void RequireId(List<ValidationError> errors, string messageId)
             => Require(errors, !string.IsNullOrWhiteSpace(messageId), "MessageId", "A message id is required.");

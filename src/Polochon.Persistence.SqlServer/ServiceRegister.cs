@@ -44,8 +44,8 @@ namespace Polochon.Persistence.SqlServer
         /// <param name="connectionString">The SQL Server connection string.</param>
         /// <param name="configureSqlServer">Optional SQL Server-specific options (retry policy, migrations assembly, ...).</param>
         /// <returns>The same builder, for chaining.</returns>
-        public static IDurableModuleDeclaration WithSqlServer<TContext>(
-            this IDurableModuleDeclaration builder,
+        public static IModuleDeclaration WithSqlServer<TContext>(
+            this IModuleDeclaration builder,
             string connectionString,
             Action<SqlServerDbContextOptionsBuilder>? configureSqlServer = null)
             where TContext : DbContext
@@ -72,8 +72,8 @@ namespace Polochon.Persistence.SqlServer
         /// <param name="connectionStringFactory">Resolves the connection string given the module's service provider.</param>
         /// <param name="configureSqlServer">Optional SQL Server-specific options (retry policy, migrations assembly, ...).</param>
         /// <returns>The same builder, for chaining.</returns>
-        public static IDurableModuleDeclaration WithSqlServer<TContext>(
-            this IDurableModuleDeclaration builder,
+        public static IModuleDeclaration WithSqlServer<TContext>(
+            this IModuleDeclaration builder,
             Func<IServiceProvider, string> connectionStringFactory,
             Action<SqlServerDbContextOptionsBuilder>? configureSqlServer = null)
             where TContext : DbContext
@@ -86,7 +86,7 @@ namespace Polochon.Persistence.SqlServer
         /// <summary>
         /// Swaps <typeparamref name="TContext"/>'s default EF Core provider for SQL Server on a local
         /// module, using a fixed connection string - see
-        /// <see cref="WithSqlServer{TContext}(IDurableModuleDeclaration, string, Action{SqlServerDbContextOptionsBuilder}?)"/>.
+        /// <see cref="WithSqlServer{TContext}(IModuleDeclaration, string, Action{SqlServerDbContextOptionsBuilder}?)"/>.
         /// A declared module gets its database on its declaration instead.
         /// </summary>
         /// <typeparam name="TContext">The EF Core context type to reconfigure.</typeparam>
@@ -108,7 +108,7 @@ namespace Polochon.Persistence.SqlServer
         /// <summary>
         /// Swaps <typeparamref name="TContext"/>'s default EF Core provider for SQL Server on a local
         /// module, resolving the connection string from the module's own service provider - see
-        /// <see cref="WithSqlServer{TContext}(IDurableModuleDeclaration, Func{IServiceProvider, string}, Action{SqlServerDbContextOptionsBuilder}?)"/>.
+        /// <see cref="WithSqlServer{TContext}(IModuleDeclaration, Func{IServiceProvider, string}, Action{SqlServerDbContextOptionsBuilder}?)"/>.
         /// A declared module gets its database on its declaration instead.
         /// </summary>
         /// <typeparam name="TContext">The EF Core context type to reconfigure.</typeparam>

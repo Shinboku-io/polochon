@@ -51,4 +51,13 @@ namespace Polochon.Messaging.SqlServer
     public sealed class InboxRecord : InboxRecordBase
     {
     }
+
+    /// <summary>
+    /// A row of a module's worker inbox table, mapped by <see cref="ModelBuilderExtensions.AddPolochonWorkerInbox"/>
+    /// and read by the worker inbox <c>WithWorker(w => w.WithSqlServerInbox&lt;TContext&gt;())</c> registers:
+    /// a worker message the module sent itself, waiting for a Worker.
+    /// </summary>
+    public sealed class WorkerInboxRecord : InboxRecordBase
+    {
+    }
 }

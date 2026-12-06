@@ -8,7 +8,8 @@ namespace Polochon.Messaging
 {
     /// <summary>
     /// Cross-module relay: on a fixed clock, reads each module's outbox and delivers every message
-    /// to the inbox of every other module concerned, then settles it in the outbox.
+    /// to the inbox of every other module concerned - or, for a worker message, to the module's own
+    /// worker inbox - then settles it in the outbox.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -34,13 +35,23 @@ namespace Polochon.Messaging
     /// must be idempotent.
     /// </para>
     /// <para>
-    /// Only integration events are relayed. An outbox message of another kind of
-    /// <see cref="IQueuedMessage"/> has no route here: it is moved to the outbox's error queue
-    /// (<see cref="IOutboxReader.DeadLetterAsync"/>), from which an operator can requeue it.
+    /// A worker message (<see cref="IWorkerMessage"/>) goes to one destination only: the worker inbox
+    /// of the module whose outbox holds it, kept in its destinations as <c>{module}#worker</c> (see
+    /// <see cref="WorkerDestination"/>). Retries, the error queue and requeueing work as for events.
+    /// An outbox message of another kind of <see cref="IQueuedMessage"/> has no route here: it is
+    /// moved to the outbox's error queue (<see cref="IOutboxReader.DeadLetterAsync"/>), from which an
+    /// operator can requeue it.
     /// </para>
     /// </remarks>
     public class EventBus : BackgroundService
     {
+        /// <summary>
+        /// What follows a module's name in the destination of its worker messages: an outbox message still
+        /// to be delivered to the worker inbox of module <c>orders</c> keeps <c>orders#worker</c> in its
+        /// destinations (see <see cref="OutboxMessage.Destinations"/>), apart from <c>orders</c>, its inbox.
+        /// </summary>
+        public const string WorkerDestinationSuffix = "#worker";
+
         private const int BusClockInSeconds = 1;
 
         private readonly IEnumerable<IModularModule> modules;
@@ -79,6 +90,11 @@ namespace Polochon.Messaging
             this.logger = logger;
         }
 
+        /// <summary>The destination name of <paramref name="moduleName"/>'s worker inbox: <c>{module}#worker</c>.</summary>
+        /// <param name="moduleName">The module's name.</param>
+        /// <returns>The module's name followed by <see cref="WorkerDestinationSuffix"/>.</returns>
+        public static string WorkerDestination(string moduleName) => moduleName + WorkerDestinationSuffix;
+
         /// <inheritdoc/>
         public override Task StartAsync(CancellationToken cancellationToken)
         {
@@ -100,9 +116,9 @@ namespace Polochon.Messaging
         }
 
         /// <summary>
-        /// Relays, right now, every integration event currently waiting in a module's outbox to the
-        /// inbox of every other module with a handler for it - the same pass the bus runs on its
-        /// own clock. Waits for a pass already in progress to finish first.
+        /// Relays, right now, every message currently waiting in a module's outbox - each integration
+        /// event to the inbox of every other module with a handler for it, each worker message to the
+        /// module's own worker inbox - the same pass the bus runs on its own clock. Waits for a pass already in progress to finish first.
         /// </summary>
         /// <remarks>
         /// For a process about to exit, e.g. after <c>ModuleBase.ProcessInboxAsync</c> in a job:
@@ -145,21 +161,29 @@ namespace Polochon.Messaging
         }
 
         /// <summary>
-        /// Delivers one outbox message to its destinations - every other module with a handler for
-        /// it, or only those still to deliver to when it was retried - then settles it: completed
-        /// when every destination has it, given back for the others otherwise.
+        /// Delivers one outbox message to its destinations - every other module with a handler for an
+        /// integration event, the source module's own worker inbox for a worker message, or only those still
+        /// to deliver to when it was retried - then settles it: completed when every destination has it,
+        /// given back for the others otherwise.
         /// </summary>
         private async Task RelayAsync(IModularModule module, OutboxMessage pending, CancellationToken token)
         {
             logger.LogDebug("Found message {MessageType} ({MessageId}) in module {Type}", pending.Message.GetType(), pending.MessageId, module.GetType());
 
-            if (pending.Message is not IIntegrationEvent item)
+            var (destinations, unreachable) = pending.Message switch
+            {
+                IIntegrationEvent integrationEvent => Destinations(module, pending, integrationEvent),
+                IWorkerMessage workerMessage => WorkerDestinations(module, pending, workerMessage),
+                _ => (null, []),
+            };
+
+            if (destinations is null)
             {
                 await DeadLetterUnroutableAsync(module, pending, token);
                 return;
             }
 
-            var (destinations, unreachable) = Destinations(module, pending, item);
+            var item = pending.Message;
             var remaining = new List<string>(unreachable);
             TimeSpan? delay = null;
 
@@ -179,13 +203,13 @@ namespace Polochon.Messaging
 
             foreach (var destination in destinations)
             {
-                // Check 2: can this module's inbox store the event? If not, it stays in the outbox
-                // for this module, e.g. until it runs a version that reads the event's type.
+                // Check 2: can this inbox store the message? If not, it stays in the outbox for this
+                // destination, e.g. until its module runs a version that reads the message's type.
                 var validation = destination.Inbox.Validate(item);
                 if (!validation.IsValid)
                 {
                     logger.LogWarning(
-                        "Message {MessageType} ({MessageId}) cannot be stored by the inbox of module {Module}: {Reason} (paths: {Paths}). Retried for that module in {RetryDelay}",
+                        "Message {MessageType} ({MessageId}) cannot be stored by {Destination}: {Reason} (paths: {Paths}). Retried for it in {RetryDelay}",
                         item.GetType(),
                         pending.MessageId,
                         destination.Name,
@@ -203,7 +227,7 @@ namespace Polochon.Messaging
                 }
                 catch (Exception ex)
                 {
-                    logger.LogError(ex, "Error sending message {MessageId} to module {Module}: retried for that module in {RetryDelay}", pending.MessageId, destination.Name, options.DeliveryFailureRetryDelay);
+                    logger.LogError(ex, "Error sending message {MessageId} to {Destination}: retried for it in {RetryDelay}", pending.MessageId, destination.Name, options.DeliveryFailureRetryDelay);
                     remaining.Add(destination.Name);
                     delay = Shortest(delay, options.DeliveryFailureRetryDelay);
                 }
@@ -217,7 +241,7 @@ namespace Polochon.Messaging
                 }
                 else if (options.MaxDeliveryAttempts is { } maxAttempts && pending.Attempt >= maxAttempts)
                 {
-                    // Not dropped: visible in the outbox's error queue, and requeueable for these modules only.
+                    // Not dropped: visible in the outbox's error queue, and requeueable for these destinations only.
                     logger.LogError(
                         "Message {MessageType} ({MessageId}) of module {Module} was not delivered to {Destinations} after {Attempts} attempts: moved to the outbox error queue",
                         item.GetType(),
@@ -243,15 +267,15 @@ namespace Polochon.Messaging
         }
 
         /// <summary>
-        /// Moves an outbox message that is not an integration event to the outbox's error queue:
-        /// the bus has no route for its kind, and never drops a message. If the error queue fails,
-        /// the message stays in the outbox, to be read again.
+        /// Moves an outbox message that is neither an integration event nor a worker message to the outbox's
+        /// error queue: the bus has no route for its kind, and never drops a message. If the error queue
+        /// fails, the message stays in the outbox, to be read again.
         /// </summary>
         private async Task DeadLetterUnroutableAsync(IModularModule module, OutboxMessage pending, CancellationToken token)
         {
             var type = pending.Message.GetType();
             logger.LogError(
-                "Message {MessageType} ({MessageId}) of module {Module} is not an integration event, and the event bus has no route for its kind: moved to the outbox error queue",
+                "Message {MessageType} ({MessageId}) of module {Module} is neither an integration event nor a worker message, and the event bus has no route for its kind: moved to the outbox error queue",
                 type,
                 pending.MessageId,
                 module.Name);
@@ -261,7 +285,7 @@ namespace Polochon.Messaging
                 await module.Outbox.DeadLetterAsync(
                     pending,
                     pending.Destinations ?? [],
-                    new InvalidOperationException($"No route for queued messages of kind '{type.FullName}': the event bus only relays integration events ({nameof(IIntegrationEvent)})."),
+                    new InvalidOperationException($"No route for queued messages of kind '{type.FullName}': the event bus only relays integration events ({nameof(IIntegrationEvent)}) and worker messages ({nameof(IWorkerMessage)})."),
                     token);
             }
             catch (Exception ex)
@@ -277,21 +301,21 @@ namespace Polochon.Messaging
         /// to deliver to; those of them this process cannot deliver to (not registered, or not
         /// handling the event here) are returned as unreachable, to be kept, never dropped.
         /// </summary>
-        private (IReadOnlyList<IModularModule> Destinations, IReadOnlyList<string> Unreachable) Destinations(IModularModule source, OutboxMessage pending, IIntegrationEvent integrationEvent)
+        private (IReadOnlyList<Destination>? Destinations, IReadOnlyList<string> Unreachable) Destinations(IModularModule source, OutboxMessage pending, IIntegrationEvent integrationEvent)
         {
             if (pending.Destinations is not { } names)
             {
-                return ([.. modules.Where(x => x != source && x.CanHandleIntegrationEvent(integrationEvent))], []);
+                return ([.. modules.Where(x => x != source && x.CanHandleIntegrationEvent(integrationEvent)).Select(x => new Destination(x.Name, x.Inbox))], []);
             }
 
-            var destinations = new List<IModularModule>();
+            var destinations = new List<Destination>();
             var unreachable = new List<string>();
             foreach (var name in names)
             {
                 var destination = modules.FirstOrDefault(x => x != source && string.Equals(x.Name, name, StringComparison.Ordinal));
                 if (destination is not null && destination.CanHandleIntegrationEvent(integrationEvent))
                 {
-                    destinations.Add(destination);
+                    destinations.Add(new Destination(destination.Name, destination.Inbox));
                 }
                 else
                 {
@@ -302,8 +326,37 @@ namespace Polochon.Messaging
             return (destinations, unreachable);
         }
 
+        /// <summary>
+        /// The destination of a worker message: the worker inbox of the module that sent it, and no other
+        /// (its destination name is <see cref="WorkerDestination"/>). Unreachable when the module, as this
+        /// process knows it, declares no worker inbox or does not handle the message's type: kept, never dropped.
+        /// </summary>
+        private static (IReadOnlyList<Destination>? Destinations, IReadOnlyList<string> Unreachable) WorkerDestinations(IModularModule source, OutboxMessage pending, IWorkerMessage workerMessage)
+        {
+            var name = WorkerDestination(source.Name);
+            var names = pending.Destinations ?? [name];
+            var destinations = new List<Destination>();
+            var unreachable = new List<string>();
+            foreach (var destination in names)
+            {
+                if (string.Equals(destination, name, StringComparison.Ordinal) && source.CanHandleWorkerMessage(workerMessage) && source.WorkerInbox is { } workerInbox)
+                {
+                    destinations.Add(new Destination(name, workerInbox));
+                }
+                else
+                {
+                    unreachable.Add(destination);
+                }
+            }
+
+            return (destinations, unreachable);
+        }
+
         private static TimeSpan Shortest(TimeSpan? current, TimeSpan candidate)
             => current is { } value && value < candidate ? value : candidate;
+
+        /// <summary>An inbox to deliver an outbox message to, and the name its destination is kept under.</summary>
+        private sealed record Destination(string Name, IInboxWriter Inbox);
 
         /// <inheritdoc/>
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)

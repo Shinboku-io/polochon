@@ -67,8 +67,8 @@ namespace Polochon.Tests.Modules
         }
 
         /// <summary>
-        /// A facade whose "durable" inbox is in fact the in-memory one fails the host's startup,
-        /// naming the module.
+        /// A facade whose inbox is the in-memory one fails the startup of a host running the event bus,
+        /// naming the module: the events delivered there would never be read.
         /// </summary>
         [Fact(DisplayName = "An inbox facade without a durable inbox fails at startup")]
         public async Task FacadeWithoutDurableInboxFailsAtStartup()
@@ -82,7 +82,7 @@ namespace Polochon.Tests.Modules
                 () => provider.GetRequiredService<IModularModule>().InitializeAsync());
 
             Assert.Contains($"'{FacadeModule.ModuleName}'", exception.Message, StringComparison.Ordinal);
-            Assert.Contains("it is declared, but its inbox is the in-memory one", exception.Message, StringComparison.Ordinal);
+            Assert.Contains("it is a facade in this process, which runs the event bus, but its inbox is the in-memory one", exception.Message, StringComparison.Ordinal);
         }
 
         /// <summary>A command the facade's module handles fails clearly, through the host and the module alike.</summary>

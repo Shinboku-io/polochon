@@ -9,6 +9,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Polochon.Abstractions/Polochon.Abstractions.csproj" />
     <ProjectReference Include="../../src/Polochon/Polochon.csproj" />
+    <ProjectReference Include="../Polochon.Tests.Workers/Polochon.Tests.Workers.csproj" />
   </ItemGroup>
 
   <ItemGroup>

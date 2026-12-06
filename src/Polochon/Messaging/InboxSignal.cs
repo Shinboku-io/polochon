@@ -3,10 +3,9 @@ using System.Threading.Channels;
 namespace Polochon.Messaging
 {
     /// <summary>
-    /// Per-module wake-up signal raised whenever the cross-module <see cref="EventBus"/> delivers a
-    /// message into the module's inbox (see <see cref="SignalingInboxWriter"/>). Lets an
-    /// <see cref="InboxProcessor"/> in <see cref="InboxProcessingMode.InProcess"/> mode read the
-    /// inbox only when something was actually delivered, instead of on a fixed clock.
+    /// Per-inbox wake-up signal raised whenever this process delivers a message into a module's inbox
+    /// or worker inbox (see <see cref="SignalingInboxWriter"/>). Lets an <see cref="InboxProcessor"/>
+    /// read the inbox as soon as something is delivered, instead of waiting for its next poll.
     /// </summary>
     /// <remarks>
     /// Coalescing by design: it only records that at least one delivery happened since the last

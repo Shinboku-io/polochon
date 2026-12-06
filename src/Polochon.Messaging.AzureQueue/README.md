@@ -18,10 +18,12 @@ builder.Services.AddPolochon(p => p
         InboxQueueName = "sales-inbox",
         PoisonQueueName = "sales-poison",
     }))
-    .Host<SalesModule>(h => h.WithAutoInboxProcessing()));
+    .Host<SalesModule>());
 ```
 
-`WithAzureQueueInbox` ends the module's declaration: it replaces the module's inbox and poison queue in every process that knows the module. `WithAutoInboxProcessing()` (from `Polochon`) reads the inbox where the module is hosted; leave it out where another process handles the module's events. Polochon never creates the queues: they must exist.
+`WithAzureQueueInbox` replaces the module's inbox and poison queue in every process that knows the module. A Host reads the inbox with its message pump, on by default; turn it off with `WithoutInboxProcessing()` (from `Polochon`) where another process handles the module's events. Polochon never creates the queues: they must exist.
+
+A worker inbox pair takes the same options: `m.WithWorker(w => w.WithAzureQueueInbox(options))`. Its unset names default to `{module}-worker` and `{module}-worker-poison`, so one options instance serves both pairs; names set explicitly win.
 
 A local module (hosted, not declared) can take the same inbox with `p.Host<SalesModule>(h => h.WithAzureQueueInbox(options))`. See the repository's README, "Declaring and hosting modules", for the full rules.
 

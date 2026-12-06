@@ -14,18 +14,18 @@ The whole program:
 builder.Services.AddPolochon(p => p
     .AddShopModules(shop)
     .WithoutEventBus()
-    .HostOrders());              // no WithAutoInboxProcessing: processed on request
+    .HostOrders(h => h.WithoutInboxProcessing())); // no message pump: processed on request
 
 using var host = builder.Build();
 return await host.RunInboxDrainAsync();
 ```
 
-`RunInboxDrainAsync` starts the host, drains the inbox of every module it runs whose inbox is not processed automatically, relays what their handlers published when the host runs the event bus, stops the host, and returns the exit code:
+`RunInboxDrainAsync` starts the host, drains the inbox of every Host whose message pump is off, relays what their handlers published when the host runs the event bus, stops the host, and returns the exit code:
 
 | Code | Meaning |
 |---|---|
 | `0` | Every message was handled. |
 | `1` | A message failed: it stays in the inbox for a later run (or went to the poison queue, if invalid), or a queue could not be used. |
-| `2` | The job could not run, e.g. a module failed its startup checks. |
+| `2` | The job could not run, e.g. a module failed its startup checks, or no module is hosted with its pump off. |
 
 This job runs without the event bus: the events the orders handlers publish stay in the orders outbox (SQL Server) until `Shop.EventBus` relays them. To drain one module from a host that does other things, call `DrainInboxAsync<TModule>()` or `DrainInboxesAsync()` on its services instead.

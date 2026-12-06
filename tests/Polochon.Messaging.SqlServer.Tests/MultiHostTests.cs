@@ -71,7 +71,7 @@ namespace Polochon.Messaging.SqlServer.Tests
         [Fact(DisplayName = "A drain in a host without the event bus leaves the outbox to the event bus host")]
         public async Task DrainWithoutEventBusDoesNotRelay()
         {
-            await using var web = await StartAsync(p => Declarations(p).WithoutEventBus().Host<SourceModule>());
+            await using var web = await StartAsync(p => Declarations(p).WithoutEventBus().Host<SourceModule>(h => h.WithoutInboxProcessing()));
             var source = Module<SourceModule>(web);
             await source.GetRequiredService<IOutboxWriter>().PublishMessageAsync(new OutboxTestEvent("pending"), CancellationToken.None);
 
@@ -147,12 +147,12 @@ namespace Polochon.Messaging.SqlServer.Tests
                     .WithSqlServerOutbox<OutboxTestDbContext>());
 
         // An inbox and its poison queue are a pair: the stand-in inbox gets a stand-in poison queue.
-        private static IDurableModuleDeclaration DurableInbox(IModuleInboxChoice declaration, RecordingInbox inbox)
+        private static IModuleDeclaration DurableInbox(IModuleDeclaration declaration, RecordingInbox inbox)
             => declaration
                 .ConfigureInfrastructure((services, _, _) => services.AddSingleton<IPoisonQueue, StandInPoisonQueue>())
                 .WithDurableInbox(_ => inbox);
 
-        private IDurableModuleDeclaration Database(IDurableModuleDeclaration declaration)
+        private IModuleDeclaration Database(IModuleDeclaration declaration)
         {
             var contexts = fixture.Services.GetRequiredService<IDbContextFactory<OutboxTestDbContext>>();
             return declaration.ConfigureInfrastructure((services, _, _) => services.AddSingleton(contexts));

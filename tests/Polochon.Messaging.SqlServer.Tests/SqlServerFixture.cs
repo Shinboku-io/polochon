@@ -9,7 +9,7 @@ namespace Polochon.Messaging.SqlServer.Tests
 {
     /// <summary>
     /// A throwaway database on the SQL Server named by the <c>POLOCHON_TEST_SQLSERVER</c>
-    /// connection string, created with the test model (both queue pairs, with their indexes) and
+    /// connection string, created with the test model (the three queue pairs, with their indexes) and
     /// dropped afterwards. Without that variable, every test using it is skipped.
     /// </summary>
     public sealed class SqlServerFixture : IAsyncLifetime
@@ -34,6 +34,12 @@ namespace Polochon.Messaging.SqlServer.Tests
 
         /// <summary>The poison queue table, schema-qualified and quoted.</summary>
         public const string PoisonTable = $"[{OutboxTestDbContext.Schema}].[{ModelBuilderExtensions.DefaultPoisonTableName}]";
+
+        /// <summary>The worker inbox table, schema-qualified and quoted.</summary>
+        public const string WorkerInboxTable = $"[{OutboxTestDbContext.Schema}].[{ModelBuilderExtensions.DefaultWorkerInboxTableName}]";
+
+        /// <summary>The worker poison queue table, schema-qualified and quoted.</summary>
+        public const string WorkerPoisonTable = $"[{OutboxTestDbContext.Schema}].[{ModelBuilderExtensions.DefaultWorkerPoisonTableName}]";
 
         private readonly string? serverConnectionString = Environment.GetEnvironmentVariable(ConnectionStringVariable);
         private readonly bool required = string.Equals(Environment.GetEnvironmentVariable(RequiredVariable), "true", StringComparison.OrdinalIgnoreCase);

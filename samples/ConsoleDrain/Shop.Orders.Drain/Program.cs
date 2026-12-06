@@ -10,12 +10,12 @@ var shop = builder.Configuration.GetRequiredSection("Shop").Get<ShopInfrastructu
 await ShopQueues.EnsureCreatedAsync(shop); // samples only: see ShopQueues
 
 // A job started when the orders inbox has messages (e.g. an Azure Container Apps job scaled by
-// KEDA on the queue): it runs the orders module without processing its inbox automatically,
-// drains it once, and exits. The event bus host relays what its handlers publish.
+// KEDA on the queue): it hosts the orders module with its message pump off, drains its inbox
+// once, and exits. The event bus host relays what its handlers publish.
 builder.Services.AddPolochon(p => p
     .AddShopModules(shop)
     .WithoutEventBus()
-    .HostOrders());
+    .HostOrders(h => h.WithoutInboxProcessing()));
 
 using var host = builder.Build();
 

@@ -232,15 +232,15 @@ namespace Polochon.Tests
         /// The host starts hosted services in registration order: the lifecycle service, which
         /// initializes the modules, must come before the hosted services a module's builder adds
         /// (an inbox processor reads its module's inbox as it starts) and before the event bus. Every
-        /// module processed automatically gets its own processor.
+        /// Host gets its own message pump.
         /// </summary>
         [Fact(DisplayName = "The lifecycle service starts before every module's inbox processor and the event bus")]
         public async Task LifecycleServiceStartsFirst()
         {
             var services = new ServiceCollection().AddLogging();
             _ = services.AddPolochon(p => p
-                .Host<AlphaModule>(h => h.WithAutoInboxProcessing())
-                .Host<BetaModule>(h => h.WithAutoInboxProcessing()));
+                .Host<AlphaModule>()
+                .Host<BetaModule>());
             await using var provider = services.BuildServiceProvider();
             var hosted = provider.GetServices<IHostedService>().ToList();
 
@@ -299,7 +299,6 @@ namespace Polochon.Tests
         [Fact(DisplayName = "Null callbacks throw")]
         public void NullCallbacksThrow()
         {
-            _ = Assert.Throws<ArgumentNullException>(() => new ServiceCollection().AddPolochon(p => p.Declare<AlphaModule>(null!)));
             _ = Assert.Throws<ArgumentNullException>(() => new ServiceCollection().AddPolochon(p => p.Declare<AlphaModule>(m => m.WithDurableInbox(null!))));
             _ = Assert.Throws<ArgumentNullException>(() => new ServiceCollection().AddPolochon(p => p.Host<AlphaModule>(h => h.ConfigureModule(null!))));
             _ = Assert.Throws<ArgumentNullException>(() => ((IServiceCollection)null!).AddPolochon());

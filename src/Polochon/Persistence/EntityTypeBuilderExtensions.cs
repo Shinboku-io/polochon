@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using Polochon.Abstractions.Domain;
+using Polochon.Abstractions.Messaging;
 
 namespace Polochon.Persistence
 {
@@ -10,7 +11,8 @@ namespace Polochon.Persistence
     {
         /// <summary>
         /// Ignores <see cref="IDomainEventSource.DomainEvents"/> and
-        /// <see cref="IIntegrationEventSource.IntegrationEvents"/> on one aggregate. Replaced by
+        /// <see cref="IIntegrationEventSource.IntegrationEvents"/> (and <see cref="IWorkerMessageSource.WorkerMessages"/>
+        /// when the aggregate raises worker messages) on one aggregate. Replaced by
         /// <see cref="ModelConfigurationBuilderExtensions.AddPolochonConventions"/>, which ignores them
         /// on every aggregate at once.
         /// </summary>
@@ -26,6 +28,10 @@ namespace Polochon.Persistence
 
             builder.Ignore(entity => entity.DomainEvents);
             builder.Ignore(entity => entity.IntegrationEvents);
+            if (typeof(IWorkerMessageSource).IsAssignableFrom(typeof(TEntity)))
+            {
+                builder.Ignore(nameof(IWorkerMessageSource.WorkerMessages));
+            }
 
             return builder;
         }

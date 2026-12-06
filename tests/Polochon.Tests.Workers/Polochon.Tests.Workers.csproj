@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    A module with worker messages, in an assembly of its own: a module scans whole assemblies for its
+    handlers, so worker message handlers in a test assembly would belong to every module scanning it,
+    local modules included, which refuse them.
+  -->
+  <PropertyGroup>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>false</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Polochon.Abstractions/Polochon.Abstractions.csproj" />
+    <ProjectReference Include="../../src/Polochon/Polochon.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -10,9 +10,9 @@ namespace Polochon.Tests.Modules
 {
     /// <summary>
     /// Tests for the checks <c>AddPolochon</c> and the host's startup run on how modules are
-    /// declared and hosted: a local module needs a self-contained host, a declared module keeps the
-    /// queues of its declaration and stays durable, and a host without the event bus needs durable
-    /// outboxes.
+    /// declared and run: a local module needs a self-contained host, a declared module keeps the
+    /// queues of its declaration, a facade's inbox is durable where the event bus runs, and a host
+    /// without the event bus needs durable outboxes.
     /// </summary>
     public sealed class StartupCheckTests
     {
@@ -98,20 +98,49 @@ namespace Polochon.Tests.Modules
             Assert.Same(marker, module.GetRequiredService<object>());
         }
 
-        /// <summary>A hosted declared module whose inbox is in fact the in-memory one fails at startup.</summary>
-        [Fact(DisplayName = "A declared module with an in-memory inbox fails at startup")]
-        public async Task DeclaredModuleWithAnInMemoryInboxFails()
+        /// <summary>A declaration choosing no queue pair leaves the module on the in-memory ones: it starts.</summary>
+        [Fact(DisplayName = "A declared module with no inbox nor outbox runs on in-memory queues")]
+        public async Task DeclaredModuleWithoutQueuesRunsInMemory()
         {
             var services = new ServiceCollection();
             _ = services.AddPolochon(p => p
-                .Declare<AlphaModule>(m => m.WithDurableInbox(_ => new MemoryInbox(new MemoryPoisonQueue(), new MemoryMessagingOptions())))
+                .Declare<AlphaModule>()
                 .Host<AlphaModule>());
+            await using var provider = services.BuildServiceProvider();
+            var module = (ModuleBase)provider.GetRequiredService<IModularModule>();
+
+            await module.InitializeAsync();
+
+            _ = Assert.IsType<MemoryInbox>(module.GetRequiredService<IInbox>());
+            _ = Assert.IsType<MemoryOutbox>(module.GetRequiredService<IOutbox>());
+            Assert.Null(module.WorkerInbox);
+        }
+
+        /// <summary>
+        /// In a process running the event bus, a facade with the in-memory inbox fails at startup: the events
+        /// delivered to it would stay in this process's memory, where nothing reads them.
+        /// </summary>
+        [Fact(DisplayName = "A facade with an in-memory inbox fails in a process running the event bus")]
+        public async Task FacadeWithAnInMemoryInboxFailsWithTheEventBus()
+        {
+            var services = new ServiceCollection();
+            _ = services.AddPolochon(p => p.Declare<AlphaModule>());
             await using var provider = services.BuildServiceProvider();
 
             var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => provider.GetRequiredService<IModularModule>().InitializeAsync());
 
-            Assert.Contains("Module 'Alpha' is misconfigured", exception.Message, StringComparison.Ordinal);
-            Assert.Contains("its inbox is the in-memory one", exception.Message, StringComparison.Ordinal);
+            Assert.Contains("Module 'Alpha' is misconfigured: it is a facade in this process, which runs the event bus", exception.Message, StringComparison.Ordinal);
+        }
+
+        /// <summary>Without the event bus, nothing is delivered to a facade here: its in-memory inbox is fine.</summary>
+        [Fact(DisplayName = "A facade with an in-memory inbox starts in a process without the event bus")]
+        public async Task FacadeWithAnInMemoryInboxStartsWithoutTheEventBus()
+        {
+            var services = new ServiceCollection();
+            _ = services.AddPolochon(p => p.WithoutEventBus().Declare<AlphaModule>());
+            await using var provider = services.BuildServiceProvider();
+
+            await provider.GetRequiredService<IModularModule>().InitializeAsync();
         }
 
         /// <summary>A declared module with a durable inbox but the in-memory poison queue fails at startup.</summary>

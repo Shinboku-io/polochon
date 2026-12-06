@@ -36,7 +36,7 @@ namespace Polochon.Messaging.SqlServer.Tests
         public void Raise(INotification notification) => AddEvent(notification);
     }
 
-    /// <summary>A module context mapping an aggregate and both queue pairs (outbox, inbox).</summary>
+    /// <summary>A module context mapping an aggregate and the three queue pairs (outbox, inbox, worker inbox).</summary>
     public sealed class OutboxTestDbContext : DbContext
     {
         /// <summary>The schema every table lives in.</summary>
@@ -69,7 +69,7 @@ namespace Polochon.Messaging.SqlServer.Tests
         {
             _ = modelBuilder.HasDefaultSchema(Schema);
             _ = modelBuilder.Entity<OutboxTestAggregate>(builder => builder.HasKey(x => x.Identifier));
-            _ = modelBuilder.AddPolochonQueues();
+            _ = modelBuilder.AddPolochonQueues().AddPolochonWorkerInbox();
         }
     }
 

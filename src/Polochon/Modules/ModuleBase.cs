@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Polochon.Abstractions.CQRS;
 using Polochon.Abstractions.Domain;
@@ -25,7 +26,9 @@ namespace Polochon.Modules
         private readonly ServiceCollection serviceCollection = new();
         private readonly List<Action<IServiceCollection, ModuleBase>> externalConfigurators = [];
         private readonly Assembly[] types;
-        private HandledMessageTypes? facade;
+        private readonly Lazy<HandledMessageTypes> handled;
+        private bool facade;
+        private bool worker;
         private IServiceProvider? serviceProvider;
         private bool disposed;
 
@@ -34,8 +37,8 @@ namespace Polochon.Modules
         /// </summary>
         /// <remarks>
         /// Nothing is registered yet: the module's container is configured by
-        /// <see cref="InitializeAsync"/>, once the host knows whether it hosts this module or only
-        /// relays events to its inbox (a facade: see <c>PolochonBuilder</c>).
+        /// <see cref="InitializeAsync"/>, once the host knows whether it runs this module as a Host or a
+        /// Worker, or only relays messages to its queues (a facade: see <c>PolochonBuilder</c>).
         /// </remarks>
         /// <param name="moduleName">The name of the module.</param>
         /// <param name="types">Assemblies where business logic for mediation is defined. For mediation configuration.</param>
@@ -45,6 +48,7 @@ namespace Polochon.Modules
 
             Name = moduleName;
             this.types = types;
+            handled = new(() => HandledMessageTypes.Scan(this.types.SelectMany(a => a.GetTypes())));
         }
 
         /// <inheritdoc/>
@@ -52,10 +56,17 @@ namespace Polochon.Modules
 
         /// <summary>
         /// Whether this module is a facade in this process: declared (<c>p.Declare&lt;TModule&gt;</c>)
-        /// but not hosted (<c>p.Host&lt;TModule&gt;</c>), so this process only relays integration
-        /// events to its durable inbox.
+        /// but not run (neither <c>p.Host&lt;TModule&gt;</c> nor <c>p.Worker&lt;TModule&gt;</c>), so this
+        /// process only relays messages to its queues.
         /// </summary>
-        public bool IsFacade => facade is not null;
+        public bool IsFacade => facade;
+
+        /// <summary>
+        /// Whether this module runs as a Worker in this process (<c>p.Worker&lt;TModule&gt;</c>): it
+        /// processes its worker inbox only, with its worker-only services (<see cref="ConfigureWorkerServices"/>)
+        /// and worker message handlers.
+        /// </summary>
+        public bool IsWorker => worker;
 
         /// <inheritdoc/>
         public IServiceProvider ServiceProvider
@@ -117,9 +128,9 @@ namespace Polochon.Modules
         public bool CanHandleIntegrationEvent(IIntegrationEvent integrationEvent)
         {
             ArgumentNullException.ThrowIfNull(integrationEvent);
-            if (facade is not null)
+            if (facade)
             {
-                return facade.Events.Contains(integrationEvent.GetType());
+                return handled.Value.Events.Contains(integrationEvent.GetType());
             }
 
             var registry = ServiceProvider.GetRequiredService<DispatcherRegistry>();
@@ -128,10 +139,37 @@ namespace Polochon.Modules
 
         /// <inheritdoc/>
         /// <remarks>
-        /// Every delivery through this writer also wakes the module's inbox processor when it runs
-        /// in <see cref="InboxProcessingMode.InProcess"/> mode.
+        /// Answers from the worker message handlers read from the module's assemblies, in every mode: a Host
+        /// or a facade does not register them, but still relays the module's worker messages.
+        /// </remarks>
+        public bool CanHandleWorkerMessage(IWorkerMessage workerMessage)
+        {
+            ArgumentNullException.ThrowIfNull(workerMessage);
+            return HasWorkerInbox && handled.Value.WorkerMessages.Contains(workerMessage.GetType());
+        }
+
+        /// <inheritdoc/>
+        /// <remarks>
+        /// Every delivery through this writer also wakes the module's message pump, if this process runs one.
         /// </remarks>
         public IInboxWriter Inbox => new SignalingInboxWriter(GetRequiredService<IInboxWriter>(), GetRequiredService<InboxSignal>());
+
+        /// <inheritdoc/>
+        /// <remarks>
+        /// Every delivery through this writer also wakes the module's continuous Worker, if this process runs one.
+        /// </remarks>
+        public IInboxWriter? WorkerInbox => HasWorkerInbox
+            ? new SignalingInboxWriter(
+                ServiceProvider.GetRequiredKeyedService<IInboxWriter>(PolochonQueueKeys.Worker),
+                ServiceProvider.GetRequiredKeyedService<InboxSignal>(PolochonQueueKeys.Worker))
+            : null;
+
+        /// <summary>Whether the module's declaration has a worker inbox: its container has the keyed worker inbox.</summary>
+        internal bool HasWorkerInbox
+            => ServiceProvider.GetService<IServiceProviderIsKeyedService>()?.IsKeyedService(typeof(IInbox), PolochonQueueKeys.Worker) == true;
+
+        /// <summary>Whether the module's assemblies have a worker message handler.</summary>
+        internal bool HandlesWorkerMessages => handled.Value.WorkerMessages.Count > 0;
 
         /// <inheritdoc/>
         public IOutboxReader Outbox => GetRequiredService<IOutboxReader>();
@@ -145,10 +183,10 @@ namespace Polochon.Modules
         /// <see cref="InboxProcessingOptions.DefaultMaxConsecutiveFailures"/> such failures in a row.
         /// </summary>
         /// <remarks>
-        /// The on-demand counterpart of <c>WithAutoInboxProcessing</c>: for a module deployed on its own
-        /// and started by something outside the process when its inbox has messages (e.g. an Azure
-        /// Container Apps job scaled by KEDA on the inbox queue), instead of a background service
-        /// polling it. Call it once the module is initialized (after the host has started), and use
+        /// The on-demand counterpart of the message pump, for a Host whose pump is off
+        /// (<c>WithoutInboxProcessing</c>): for a module started by something outside the process when its
+        /// inbox has messages (e.g. an Azure Container Apps job scaled by KEDA on the inbox queue).
+        /// Call it once the module is initialized (after the host has started), and use
         /// <c>DrainInboxAsync&lt;TModule&gt;()</c> on the host's services to also relay the
         /// integration events those messages raised before the process exits. Does not throw when a
         /// handler, the inbox or the poison queue fails; check <see cref="InboxDrainResult.Error"/>
@@ -156,16 +194,28 @@ namespace Polochon.Modules
         /// </remarks>
         /// <param name="cancellationToken">Stops the drain between two messages; a message already being handled is finished.</param>
         /// <returns>How many messages were read, how many of them failed, and the first failure that left a message in the inbox.</returns>
-        /// <exception cref="InvalidOperationException">The module has not been initialized, or is a facade in this process.</exception>
+        /// <exception cref="InvalidOperationException">The module has not been initialized, or is a facade or a Worker in this process.</exception>
         public Task<InboxDrainResult> ProcessInboxAsync(CancellationToken cancellationToken = default)
         {
-            if (facade is not null)
+            if (facade)
             {
-                throw new InvalidOperationException($"Module '{Name}' is a facade in this process (declared, not hosted): its inbox is processed by the process that hosts the module (Host<{GetType().Name}>).");
+                throw new InvalidOperationException($"Module '{Name}' is a facade in this process (declared, not run): its inbox is processed by the process that hosts the module (Host<{GetType().Name}>).");
+            }
+
+            if (worker)
+            {
+                throw new InvalidOperationException($"Module '{Name}' runs as a Worker in this process: a Worker processes its worker inbox only (RunWorkerAsync, DrainWorkersAsync), and the module's inbox is processed by the process that hosts it (Host<{GetType().Name}>).");
             }
 
             return InboxDrainer.DrainAsync(this, GetRequiredService<ILogger<InboxProcessor>>(), cancellationToken);
         }
+
+        /// <summary>
+        /// Reads this module's worker inbox until it is empty, handing every worker message to its handler,
+        /// as <see cref="ProcessInboxAsync"/> does for the inbox. Only for a module run as a Worker.
+        /// </summary>
+        internal Task<InboxDrainResult> ProcessWorkerInboxAsync(CancellationToken cancellationToken)
+            => InboxDrainer.DrainWorkerAsync(this, GetRequiredService<ILogger<InboxProcessor>>(), InboxProcessingOptions.DefaultMaxConsecutiveFailures, cancellationToken);
 
         /// <summary>
         /// Whether this module is a facade whose module declares a handler for
@@ -173,19 +223,24 @@ namespace Polochon.Modules
         /// of this process handles it.
         /// </summary>
         internal bool IsFacadeFor(Type messageType)
-            => facade is not null && (facade.Commands.Contains(messageType) || facade.Queries.Contains(messageType));
+            => facade && (handled.Value.Commands.Contains(messageType) || handled.Value.Queries.Contains(messageType));
 
         /// <summary>
         /// Makes this module a facade (see <see cref="IsFacade"/>). Called by <c>AddPolochon</c>
-        /// right after creating a declared module this process does not host, before it is initialized.
+        /// right after creating a declared module this process does not run, before it is initialized.
         /// </summary>
-        internal void AsFacade()
-            => facade = HandledMessageTypes.Scan(types.SelectMany(a => a.GetTypes()));
+        internal void AsFacade() => facade = true;
+
+        /// <summary>
+        /// Makes this module a Worker (see <see cref="IsWorker"/>). Called by <c>AddPolochon</c>
+        /// right after creating a module this process runs as a Worker, before it is initialized.
+        /// </summary>
+        internal void AsWorker() => worker = true;
 
         private void ThrowIfFacade(object message)
         {
-            // A facade's queues can still be administered: its durable inbox is real.
-            if (facade is not null && message is not IQueueAdministrationRequest)
+            // A facade's queues can still be administered: they are real.
+            if (facade && message is not IQueueAdministrationRequest)
             {
                 throw FacadeException(Name, GetType(), message.GetType());
             }
@@ -233,6 +288,22 @@ namespace Polochon.Modules
         }
 
         /// <summary>
+        /// Configures the services only a Worker needs: called only where this module runs as a Worker
+        /// (<c>p.Worker&lt;TModule&gt;()</c>), after <see cref="ConfigureAdditionalServices"/> and the
+        /// registration of the module's worker message handlers (<see cref="IWorkerMessageHandler{TMessage}"/>).
+        /// </summary>
+        /// <remarks>
+        /// Register here what the worker message handlers depend on and a Host must not have, e.g. a client
+        /// holding the rights the work needs. A Host never runs this method nor registers the worker message
+        /// handlers, so its container validates without these services.
+        /// </remarks>
+        /// <param name="services">The service collection to configure.</param>
+        protected virtual void ConfigureWorkerServices([DisallowNull] IServiceCollection services)
+        {
+            // Override in derived modules to add worker-only services
+        }
+
+        /// <summary>
         /// Queues a callback that configures this module's isolated service collection. Called by
         /// <c>AddPolochon</c> to apply the callbacks of the module's declaration, then of its host
         /// (see <see cref="IModuleBuilder{TSelf}.Configure"/>).
@@ -252,8 +323,10 @@ namespace Polochon.Modules
         /// <see cref="ConfigureServices"/>, <see cref="ConfigureAdditionalServices"/> nor
         /// <see cref="OnInitializedAsync"/> run, only Polochon's own services (queues, logging,
         /// telemetry) and the callbacks of its declaration (e.g. its durable inbox).
-        /// Like every declared module, it fails here when its inbox or poison queue is still the
-        /// in-memory one, which would lose every event when the process stops.
+        /// </para>
+        /// <para>
+        /// A Worker also runs <see cref="ConfigureWorkerServices"/> and registers the module's worker message
+        /// handlers, after <see cref="ConfigureAdditionalServices"/>; a Host does neither.
         /// </para>
         /// </remarks>
         /// <exception cref="InvalidOperationException">A startup check failed, or the module was already initialized.</exception>
@@ -264,9 +337,10 @@ namespace Polochon.Modules
                 throw new InvalidOperationException($"Module '{Name}' is already initialized.");
             }
 
-            if (facade is not null)
+            if (facade)
             {
                 AddKernelServices(serviceCollection, []);
+                AddWorkerMessaging(serviceCollection);
                 ApplyExternalConfigurators();
                 serviceProvider = serviceCollection.BuildServiceProvider();
                 RunStartupChecks(serviceProvider);
@@ -275,10 +349,28 @@ namespace Polochon.Modules
 
             ConfigureServices(serviceCollection, types);
             ConfigureAdditionalServices(serviceCollection);
+            if (worker)
+            {
+                WorkerMessageHandlers.Register(serviceCollection, types.SelectMany(a => a.GetTypes()));
+                ConfigureWorkerServices(serviceCollection);
+            }
+
+            AddWorkerMessaging(serviceCollection);
             ApplyExternalConfigurators();
             serviceProvider = serviceCollection.BuildServiceProvider();
             RunStartupChecks(serviceProvider);
             await OnInitializedAsync().ConfigureAwait(false);
+        }
+
+        // Every module can send itself worker messages, once its declaration has a worker inbox: the
+        // sender checks it, and the types handled, read from the module's assemblies in every mode.
+        private void AddWorkerMessaging(IServiceCollection services)
+        {
+            services.TryAddSingleton(sp => new WorkerMessageRoute(
+                Name,
+                sp.GetService<IServiceProviderIsKeyedService>()?.IsKeyedService(typeof(IInbox), PolochonQueueKeys.Worker) == true,
+                handled.Value.WorkerMessages));
+            services.TryAddScoped<IWorkerMessageSender, WorkerMessageSender>();
         }
 
         private void RunStartupChecks(IServiceProvider services)

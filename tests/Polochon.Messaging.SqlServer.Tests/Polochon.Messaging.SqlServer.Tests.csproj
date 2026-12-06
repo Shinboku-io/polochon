@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/Polochon/Polochon.csproj" />
+    <ProjectReference Include="../Polochon.Tests.Workers/Polochon.Tests.Workers.csproj" />
     <ProjectReference Include="../../src/Polochon.Messaging.SqlServer/Polochon.Messaging.SqlServer.csproj" />
     <ProjectReference Include="../../src/Polochon.Persistence.SqlServer/Polochon.Persistence.SqlServer.csproj" />
   </ItemGroup>

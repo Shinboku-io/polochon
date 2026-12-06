@@ -129,6 +129,77 @@ namespace Polochon.Messaging.SqlServer.Tests
             Assert.Contains(nameof(UnmappedDbContext), exception.Message, StringComparison.Ordinal);
         }
 
+        /// <summary>A declared worker inbox becomes the SQL Server pair, as keyed services, with its locations.</summary>
+        [Fact(DisplayName = "WithSqlServerInbox on a worker declaration registers the keyed SQL Server worker pair")]
+        public async Task WithSqlServerInboxOnAWorkerDeclaration()
+        {
+            await using var provider = Build(p => p
+                .Declare<OutboxTestModule>(m => m.WithSqlServerQueues<OutboxTestDbContext>().WithWorker(w => w.WithSqlServerInbox<OutboxTestDbContext>()))
+                .Host<OutboxTestModule>(h => h.WithoutInboxProcessing()));
+            var module = await StartAsync<OutboxTestModule>(provider);
+
+            var workerInbox = module.ServiceProvider.GetRequiredKeyedService<IInbox>(PolochonQueueKeys.Worker);
+            var workerPoison = module.ServiceProvider.GetRequiredKeyedService<IPoisonQueue>(PolochonQueueKeys.Worker);
+            Assert.StartsWith("SqlServerInboxCore", workerInbox.GetType().Name, StringComparison.Ordinal);
+            Assert.StartsWith("SqlServerPoisonQueueCore", workerPoison.GetType().Name, StringComparison.Ordinal);
+            Assert.Same(workerInbox, module.ServiceProvider.GetRequiredKeyedService<IInboxMonitor>(PolochonQueueKeys.Worker));
+            Assert.Same(workerPoison, module.ServiceProvider.GetRequiredKeyedService<IPoisonQueueMonitor>(PolochonQueueKeys.Worker));
+            AssertSqlServerInboxPair(module);
+            var locations = module.GetRequiredService<IEnumerable<QueueLocation>>().ToList();
+            Assert.Equal(
+                [ModuleQueue.Inbox, ModuleQueue.PoisonQueue, ModuleQueue.Outbox, ModuleQueue.OutboxErrors, ModuleQueue.WorkerInbox, ModuleQueue.WorkerPoisonQueue],
+                locations.Select(x => x.Queue));
+            Assert.All(locations, x => Assert.Equal("SQL Server", x.Technology));
+        }
+
+        /// <summary>A worker inbox over a context without the worker tables fails at initialization, saying how to fix it.</summary>
+        [Fact(DisplayName = "A SQL Server worker inbox on a context without its tables fails the module's initialization")]
+        public async Task WorkerInboxWithoutMappingFailsAtStartup()
+        {
+            await using var provider = Build(p => p
+                .Declare<UnmappedInboxModule>(m => m.WithWorker(w => w.WithSqlServerInbox<UnmappedDbContext>()))
+                .Host<UnmappedInboxModule>(h => h.WithoutInboxProcessing()));
+            var module = provider.GetServices<IModularModule>().OfType<UnmappedInboxModule>().Single();
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => module.InitializeAsync());
+
+            Assert.Contains("AddPolochonWorkerInbox()", exception.Message, StringComparison.Ordinal);
+            Assert.Contains("worker inbox", exception.Message, StringComparison.Ordinal);
+        }
+
+        /// <summary>Invalid worker inbox options fail at registration.</summary>
+        [Fact(DisplayName = "WithSqlServerInbox on a worker declaration rejects invalid options at registration")]
+        public void WorkerInboxRejectsInvalidOptions()
+        {
+            var exception = Assert.Throws<ArgumentOutOfRangeException>(() => new ServiceCollection().AddPolochon(p => p
+                .Declare<OutboxTestModule>(m => m.WithWorker(w => w.WithSqlServerInbox<OutboxTestDbContext>(new SqlServerInboxOptions { ClaimBatchSize = 0 })))));
+
+            Assert.Equal(nameof(SqlServerInboxOptions.ClaimBatchSize), exception.ParamName);
+        }
+
+        /// <summary>The worker inbox tables are named <c>WorkerMessages</c> and <c>WorkerPoisonMessages</c> by default, and renamed by the options.</summary>
+        [Fact(DisplayName = "AddPolochonWorkerInbox maps the worker tables with their default or given names")]
+        public void AddPolochonWorkerInboxMapsTheWorkerTables()
+        {
+            var defaults = new ModelBuilder();
+            _ = defaults.AddPolochonWorkerInbox();
+            var named = new ModelBuilder();
+            _ = named.AddPolochonWorkerInbox(t =>
+            {
+                t.TableName = "jobs";
+                t.PoisonTableName = "jobs_failed";
+                t.Schema = "work";
+            });
+
+            Assert.Equal(ModelBuilderExtensions.DefaultWorkerInboxTableName, defaults.Model.FindEntityType(typeof(WorkerInboxRecord))!.GetTableName());
+            Assert.Equal(ModelBuilderExtensions.DefaultWorkerPoisonTableName, defaults.Model.FindEntityType(typeof(WorkerPoisonRecord))!.GetTableName());
+            Assert.Equal("jobs", named.Model.FindEntityType(typeof(WorkerInboxRecord))!.GetTableName());
+            Assert.Equal("work", named.Model.FindEntityType(typeof(WorkerPoisonRecord))!.GetSchema());
+            Assert.Null(defaults.Model.FindEntityType(typeof(InboxRecord)));
+            _ = Assert.Throws<ArgumentException>(() => new ModelBuilder().AddPolochonWorkerInbox(t => t.PoisonTableName = t.TableName));
+            _ = Assert.Throws<ArgumentNullException>(() => ((ModelBuilder)null!).AddPolochonWorkerInbox());
+        }
+
         /// <summary>
         /// A context that cannot be created at startup (e.g. its connection string is resolved per
         /// request) is not checked: the module starts, and its queues report an address of its own.

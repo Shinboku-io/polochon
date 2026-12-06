@@ -60,7 +60,7 @@ namespace Polochon.Messaging.SqlServer.Tests
                     .WithSqlServerInbox<OutboxTestDbContext>()
                     .ConfigureInfrastructure((s, _, _) => s.AddSingleton(contexts)))
                 .Host<SourceModule>()
-                .Host<DestinationModule>());
+                .Host<DestinationModule>(h => h.WithoutInboxProcessing()));
             await using var provider = services.BuildServiceProvider();
             var lifecycle = provider.GetServices<IHostedService>().Single(x => x.GetType().Name == "LifecycleService");
             await lifecycle.StartAsync(CancellationToken.None);

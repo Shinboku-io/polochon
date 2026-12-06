@@ -3,7 +3,7 @@
 Durable queues for Polochon modules, stored in the module's own SQL Server database, as two pairs of tables of the module's `DbContext`:
 
 - a transactional **outbox** and its error queue (`WithSqlServerOutbox`);
-- an **inbox** and its poison queue (`WithSqlServerInbox`, see [Inbox pair](#inbox-pair)).
+- an **inbox** and its poison queue (`WithSqlServerInbox`, see [Inbox pair](#inbox-pair)), and a **worker inbox** and its poison queue (`WithWorker(w => w.WithSqlServerInbox<TContext>())`).
 
 A queue and its dead-letter queue always come together, in one technology. A module can take both SQL Server pairs (`WithSqlServerQueues`), or the outbox pair only, with an inbox pair of another technology (e.g. `WithAzureQueueInbox` from `Polochon.Messaging.AzureQueue`).
 
@@ -130,6 +130,8 @@ services.AddPolochon(p => p
 ```
 
 `AddPolochonInbox(o => ...)` maps the inbox pair alone (`SqlServerInboxTables`: schema, `TableName`, `PoisonTableName`, columns, indexes, keys). A local module takes `WithSqlServerInbox`/`WithSqlServerQueues` on its host builder. A missing mapping fails the module's startup with how to fix it.
+
+A worker inbox pair (see the repository's README, "Workers and worker messages") is a second inbox pair in the same database, with tables of its own: `m.WithWorker(w => w.WithSqlServerInbox<OrdersDbContext>())`, mapped by `modelBuilder.AddPolochonWorkerInbox()` (`[WorkerMessages]`, `[WorkerPoisonMessages]`, renamed with the same `SqlServerInboxTables` options). It behaves like the inbox below.
 
 It behaves like the Azure Storage Queue inbox:
 

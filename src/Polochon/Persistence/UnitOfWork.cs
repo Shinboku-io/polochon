@@ -25,8 +25,10 @@ namespace Polochon.Persistence
         private readonly IOutboxWriter outbox;
         private readonly ITransactionalOutboxWriter? transactionalOutbox;
         private readonly INotificationPublisher notificationPublisher;
+        private readonly IWorkerMessageSender? workerMessages;
         private readonly ILogger? logger;
         private readonly List<IIntegrationEvent> pendingIntegrationEvents = [];
+        private readonly List<IWorkerMessage> pendingWorkerMessages = [];
         private bool addedToTransactionalOutbox;
         private bool disposed;
 
@@ -43,6 +45,10 @@ namespace Polochon.Persistence
         /// </param>
         /// <param name="notificationPublisher">Where domain events are dispatched.</param>
         /// <param name="logger">Records the integration events the outbox cannot store (see <see cref="IOutboxWriter.Validate"/>); optional.</param>
+        /// <remarks>
+        /// A unit of work created this way cannot send worker messages: its commit fails when an entity
+        /// raised one. Use the constructor taking the module's <see cref="IWorkerMessageSender"/> for that.
+        /// </remarks>
         public UnitOfWork(
             IDbContextFactory<TContext> contextFactory,
             IOutboxWriter outbox,
@@ -57,6 +63,35 @@ namespace Polochon.Persistence
             transactionalOutbox = outbox as ITransactionalOutboxWriter;
             this.notificationPublisher = notificationPublisher;
             this.logger = logger;
+        }
+
+        /// <summary>
+        /// Creates a unit of work with its own <typeparamref name="TContext"/> instance, created via
+        /// <paramref name="contextFactory"/>, that also saves the worker messages its entities raise
+        /// (<see cref="IWorkerMessageSource"/>).
+        /// </summary>
+        /// <param name="contextFactory">Creates the owned context - once now, and again by <see cref="RollbackAsync"/>.</param>
+        /// <param name="outbox">
+        /// Where integration events and worker messages are published. When it is an
+        /// <see cref="ITransactionalOutboxWriter"/>, they are added to <see cref="Context"/> and
+        /// saved in the same transaction as the changes; otherwise they are published once those
+        /// changes are saved.
+        /// </param>
+        /// <param name="notificationPublisher">Where domain events are dispatched.</param>
+        /// <param name="workerMessages">The module's worker message sender, which checks the module can send each worker message raised (see <see cref="IWorkerMessageSender.Validate"/>).</param>
+        /// <param name="logger">Records the messages the outbox cannot store (see <see cref="IOutboxWriter.Validate"/>); optional.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="contextFactory"/> or <paramref name="workerMessages"/> is <c>null</c>.</exception>
+        public UnitOfWork(
+            IDbContextFactory<TContext> contextFactory,
+            IOutboxWriter outbox,
+            INotificationPublisher notificationPublisher,
+            IWorkerMessageSender workerMessages,
+            ILogger<UnitOfWork<TContext>>? logger = null)
+            : this(contextFactory, outbox, notificationPublisher, logger)
+        {
+            ArgumentNullException.ThrowIfNull(workerMessages);
+
+            this.workerMessages = workerMessages;
         }
 
         /// <summary>
@@ -100,6 +135,8 @@ namespace Polochon.Persistence
         {
             // Outbox rows added to the discarded context are discarded with it.
             addedToTransactionalOutbox = false;
+            pendingIntegrationEvents.Clear();
+            pendingWorkerMessages.Clear();
 
             var previousContext = Context;
 
@@ -110,11 +147,13 @@ namespace Polochon.Persistence
 
         /// <summary>
         /// Runs before <see cref="DbContext.SaveChangesAsync(CancellationToken)"/>: processes
-        /// pending deletes, dispatches domain events, and collects integration events - adding
-        /// them to <see cref="Context"/> when the outbox is an <see cref="ITransactionalOutboxWriter"/>,
+        /// pending deletes, dispatches domain events, and collects integration events and worker
+        /// messages - adding them to <see cref="Context"/> when the outbox is an <see cref="ITransactionalOutboxWriter"/>,
         /// otherwise keeping them for publishing after the commit succeeds. Override to add steps
         /// to this phase.
         /// </summary>
+        /// <exception cref="InvalidIntegrationEventException">The outbox cannot store an integration event raised: nothing is saved.</exception>
+        /// <exception cref="InvalidWorkerMessageException">The module cannot send a worker message raised (see <see cref="IWorkerMessageSender.Validate"/>): nothing is saved.</exception>
         protected virtual async Task PreSaveChangesAsync(CancellationToken cancellationToken = default)
         {
             // Let entities being deleted raise their events before the change tracker forgets them.
@@ -125,19 +164,23 @@ namespace Polochon.Persistence
             // persisted (e.g. by mutating another aggregate).
             await DispatchDomainEventsAsync(cancellationToken);
 
-            // Collected last so integration events raised by cascading domain event handlers
-            // above are captured too. Not published yet - only once the transaction commits.
+            // Collected last so integration events and worker messages raised by cascading domain
+            // event handlers above are captured too. Not published yet - only once the transaction commits.
             CollectIntegrationEvents();
+            CollectWorkerMessages();
 
-            // Before anything is saved: an event the outbox cannot store fails the whole commit.
+            // Before anything is saved: a message the outbox cannot store, or a worker message the
+            // module cannot send, fails the whole commit.
             ValidateIntegrationEvents();
+            ValidateWorkerMessages();
 
             // A transactional outbox saves them with the changes instead: SaveChanges then
             // commits both or neither, with no window where one is saved without the other.
-            if (transactionalOutbox is not null && pendingIntegrationEvents.Count > 0)
+            if (transactionalOutbox is not null && pendingIntegrationEvents.Count + pendingWorkerMessages.Count > 0)
             {
-                transactionalOutbox.AddToContext(Context, pendingIntegrationEvents);
+                transactionalOutbox.AddToContext(Context, [.. pendingIntegrationEvents, .. pendingWorkerMessages]);
                 pendingIntegrationEvents.Clear();
+                pendingWorkerMessages.Clear();
                 addedToTransactionalOutbox = true;
             }
         }
@@ -156,8 +199,8 @@ namespace Polochon.Persistence
                 transactionalOutbox!.NotifyCommitted();
             }
 
-            // Only reached once SaveChanges has succeeded: integration events must never be
-            // handed to the outbox for a transaction that failed to commit.
+            // Only reached once SaveChanges has succeeded: integration events and worker messages
+            // must never be handed to the outbox for a transaction that failed to commit.
             await PublishIntegrationEventsAsync(cancellationToken);
         }
 
@@ -208,6 +251,51 @@ namespace Polochon.Persistence
             integrationEntities.ForEach(entity => entity.Entity.ClearIntegrationEvents());
         }
 
+        private void CollectWorkerMessages()
+        {
+            var sources = Context.ChangeTracker
+               .Entries<IWorkerMessageSource>()
+               .Where(x => x.Entity.WorkerMessages.Count > 0)
+               .ToList();
+
+            pendingWorkerMessages.AddRange(sources.SelectMany(x => x.Entity.WorkerMessages));
+            sources.ForEach(entity => entity.Entity.ClearWorkerMessages());
+        }
+
+        /// <summary>
+        /// Checks every collected worker message with the module's sender: the module must declare a worker
+        /// inbox and handle the message's type, and its outbox must store it. Logs each one it cannot send,
+        /// then throws for the first one, so nothing is saved.
+        /// </summary>
+        /// <exception cref="InvalidWorkerMessageException">A worker message cannot be sent.</exception>
+        private void ValidateWorkerMessages()
+        {
+            InvalidWorkerMessageException? first = null;
+            foreach (var message in pendingWorkerMessages)
+            {
+                var validation = workerMessages?.Validate(message)
+                    ?? MessageValidation.Invalid($"this unit of work was created without the module's {nameof(IWorkerMessageSender)}: create it with the constructor taking one to send worker messages.");
+                if (validation.IsValid)
+                {
+                    continue;
+                }
+
+                logger?.LogError(
+                    "Worker message {MessageType} cannot be sent: {Reason} (paths: {Paths}). The commit is cancelled.",
+                    message.GetType().FullName,
+                    validation.Reason,
+                    validation.Paths);
+                first ??= new InvalidWorkerMessageException(message, validation);
+            }
+
+            if (first is not null)
+            {
+                pendingIntegrationEvents.Clear();
+                pendingWorkerMessages.Clear();
+                throw first;
+            }
+        }
+
         /// <summary>
         /// Checks every collected integration event against the outbox. For each one it cannot
         /// store, records the type and the JSON paths that change - never the values, unless the
@@ -249,6 +337,7 @@ namespace Polochon.Persistence
             if (first is not null)
             {
                 pendingIntegrationEvents.Clear();
+                pendingWorkerMessages.Clear();
                 throw first;
             }
         }
@@ -261,6 +350,13 @@ namespace Polochon.Persistence
             }
 
             pendingIntegrationEvents.Clear();
+
+            foreach (var workerMessage in pendingWorkerMessages)
+            {
+                await outbox.PublishMessageAsync(workerMessage, cancellationToken);
+            }
+
+            pendingWorkerMessages.Clear();
         }
 
         private void DoOnDeleteProcessing()

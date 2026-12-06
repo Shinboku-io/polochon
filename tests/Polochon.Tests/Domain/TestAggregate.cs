@@ -1,5 +1,6 @@
 using Polochon.Abstractions.CQRS;
 using Polochon.Abstractions.Domain;
+using Polochon.Abstractions.Messaging;
 
 namespace Polochon.Tests.Domain
 {
@@ -23,6 +24,9 @@ namespace Polochon.Tests.Domain
 
         /// <summary>Raises the given notification, delegating to the protected <c>AddEvent</c>.</summary>
         public void Raise(INotification notification) => AddEvent(notification);
+
+        /// <summary>Raises the given worker message, delegating to the protected <c>AddWorkerMessage</c>.</summary>
+        public void Send(IWorkerMessage message) => AddWorkerMessage(message);
     }
 
     /// <summary>

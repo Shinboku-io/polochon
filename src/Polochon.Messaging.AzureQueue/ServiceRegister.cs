@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Polochon.Abstractions.Messaging;
+using Polochon.Abstractions.Messaging.Administration;
 using Polochon.Abstractions.Modules;
 using Polochon.Messaging.AzureQueue.Proxy;
 
@@ -20,6 +21,11 @@ namespace Polochon.Messaging.AzureQueue
         /// e.g. <c>p.Declare&lt;SalesModule&gt;(m => m.WithAzureQueueInbox(options))</c>. The inbox and
         /// its poison queue are a pair: the inbox dead-letters to the Azure poison queue.
         /// </summary>
+        /// <remarks>
+        /// Queue names left <c>null</c> in <paramref name="options"/> are named after the module:
+        /// <c>{module}-inbox</c> and <c>{module}-poison</c>, in kebab-case. <paramref name="options"/> itself
+        /// is never changed, so one instance can serve every module. Polochon never creates the queues.
+        /// </remarks>
         /// <param name="builder">The module's declaration, before its inbox is chosen.</param>
         /// <param name="options">Connects the module's inbox and poison queue to an Azure Storage Queue account.</param>
         /// <returns>The declaration, now durable.</returns>
@@ -34,8 +40,8 @@ namespace Polochon.Messaging.AzureQueue
             options.Validate();
 
             return builder
-                .ConfigureInfrastructure((services, _, _) => AddAzureQueuePoisonQueue(services, options))
-                .WithDurableInbox(sp => CreateInbox(sp, options));
+                .ConfigureInfrastructure((services, module, hostServices) => AddAzureQueuePair(services, options.For(module.Name)))
+                .WithDurableInbox(sp => CreateInbox(sp, sp.GetRequiredService<ModuleInboxOptions>().Options));
         }
 
         /// <summary>
@@ -55,18 +61,30 @@ namespace Polochon.Messaging.AzureQueue
 
             options.Validate();
 
-            return builder.ConfigureModule((services, _, _) =>
+            return builder.ConfigureModule((services, module, hostServices) =>
             {
-                AddAzureQueuePoisonQueue(services, options);
+                var moduleOptions = options.For(module.Name);
+                AddAzureQueuePair(services, moduleOptions);
                 services.RemoveAll<IInbox>();
-                _ = services.AddSingleton(sp => CreateInbox(sp, options));
+                _ = services.AddSingleton(sp => CreateInbox(sp, moduleOptions));
             });
         }
 
-        private static void AddAzureQueuePoisonQueue(IServiceCollection services, PersistentInboxOptions options)
+        // The poison queue, the module's resolved options its inbox is created from, and where both queues are.
+        private static void AddAzureQueuePair(IServiceCollection services, PersistentInboxOptions options)
         {
             services.AddAzureQueueProxy();
             services.RemoveAll<IPoisonQueue>();
+            services.RemoveAll<ModuleInboxOptions>();
+            // Replaces where an inbox pair registered before said it was, never another queue's location.
+            foreach (var stale in services.Where(x => x.ServiceType == typeof(QueueLocation) && x.ImplementationInstance is QueueLocation { Queue: ModuleQueue.Inbox or ModuleQueue.PoisonQueue }).ToList())
+            {
+                _ = services.Remove(stale);
+            }
+
+            _ = services.AddSingleton(new ModuleInboxOptions(options));
+            _ = services.AddSingleton(AzureQueueNames.Location(ModuleQueue.Inbox, options.QueueEndpoint, options.InboxQueueName!));
+            _ = services.AddSingleton(AzureQueueNames.Location(ModuleQueue.PoisonQueue, options.QueueEndpoint, options.PoisonQueueName!));
 
             _ = services.AddSingleton(sp => new AzureQueuePoisonQueue(
                 sp.GetRequiredService<IQueueClientProxyFactory>(),
@@ -83,5 +101,8 @@ namespace Polochon.Messaging.AzureQueue
                 services.GetRequiredService<IPoisonQueue>(),
                 services.GetRequiredService<ILogger<AzureQueueInbox>>(),
                 services.GetService<TimeProvider>());
+
+        // A module's options, its queue names resolved: registered in its services for its inbox's factory.
+        private sealed record ModuleInboxOptions(PersistentInboxOptions Options);
     }
 }

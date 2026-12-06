@@ -4,8 +4,13 @@ namespace Polochon.Messaging.AzureQueue
 {
     /// <summary>
     /// Connects an <see cref="AzureQueueInbox"/> to a specific Azure Storage Queue account and pair
-    /// of queues (inbox + error).
+    /// of queues (inbox + poison queue).
     /// </summary>
+    /// <remarks>
+    /// <c>WithAzureQueueInbox</c> never changes the instance it is given: it reads the names a module
+    /// gets from it, so one instance holding only <see cref="QueueEndpoint"/> can serve every module, each
+    /// getting queues named after it.
+    /// </remarks>
     public class PersistentInboxOptions
     {
         /// <summary>
@@ -14,15 +19,23 @@ namespace Polochon.Messaging.AzureQueue
         /// </summary>
         public required string QueueEndpoint { get; set; }
 
-        /// <summary>The name of this module's inbox queue.</summary>
-        public required string InboxQueueName { get; set; }
+        /// <summary>
+        /// The name of this module's inbox queue. When <c>null</c> (the default), <c>WithAzureQueueInbox</c>
+        /// names it after the module, in kebab-case: <c>{module}-inbox</c>, e.g. <c>order-history-inbox</c>
+        /// for a module named <c>OrderHistory</c> (see <see cref="Abstractions.Modules.ModuleNames.ToKebabCase"/>).
+        /// Required when an <see cref="AzureQueueInbox"/> is created directly.
+        /// </summary>
+        public string? InboxQueueName { get; set; }
 
         /// <summary>
         /// The name of this module's poison queue (see <see cref="AzureQueuePoisonQueue"/>), registered
         /// as the module's <see cref="IPoisonQueue"/> by <c>WithAzureQueueInbox</c>: where an invalid
-        /// or abandoned message ends up. Defaults to <c>error-queue</c>, the name it had before 0.9.
+        /// or abandoned message ends up. When <c>null</c> (the default), named after the module:
+        /// <c>{module}-poison</c>, e.g. <c>order-history-poison</c>. Required when an
+        /// <see cref="AzureQueuePoisonQueue"/> is created directly. Before 0.10 it defaulted to
+        /// <c>error-queue</c>: set it to keep that queue.
         /// </summary>
-        public string PoisonQueueName { get; set; } = "error-queue";
+        public string? PoisonQueueName { get; set; }
 
         /// <summary>
         /// How long a received message stays invisible to other readers. Renewed every half of it
@@ -60,6 +73,24 @@ namespace Polochon.Messaging.AzureQueue
         {
             get => DequeueCountWarningThreshold;
             set => DequeueCountWarningThreshold = value;
+        }
+
+        /// <summary>
+        /// A copy of these options for one module, its queue names filled in: those set here, or those
+        /// named after the module. Checks every name against Azure's rules.
+        /// </summary>
+        /// <param name="moduleName">The module's name.</param>
+        /// <returns>A new instance; this one is unchanged.</returns>
+        /// <exception cref="ArgumentException">A queue name is not a valid Azure Storage queue name.</exception>
+        internal PersistentInboxOptions For(string moduleName)
+        {
+            var copy = (PersistentInboxOptions)MemberwiseClone();
+            var module = Abstractions.Modules.ModuleNames.ToKebabCase(moduleName);
+            copy.InboxQueueName = InboxQueueName ?? $"{module}-inbox";
+            copy.PoisonQueueName = PoisonQueueName ?? $"{module}-poison";
+            AzureQueueNames.ThrowIfInvalid(copy.InboxQueueName, moduleName, nameof(InboxQueueName));
+            AzureQueueNames.ThrowIfInvalid(copy.PoisonQueueName, moduleName, nameof(PoisonQueueName));
+            return copy;
         }
 
         /// <summary>Throws if any setting is out of range.</summary>

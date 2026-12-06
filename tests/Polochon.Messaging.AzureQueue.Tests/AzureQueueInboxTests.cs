@@ -36,9 +36,9 @@ namespace Polochon.Messaging.AzureQueue.Tests
             errorQueue = new AzureQueuePoisonQueue(factory, options, NullLogger<AzureQueuePoisonQueue>.Instance);
         }
 
-        private FakeQueueClientProxy InboxQueue => factory.GetProxy(options.InboxQueueName);
+        private FakeQueueClientProxy InboxQueue => factory.GetProxy(options.InboxQueueName!);
 
-        private FakeQueueClientProxy ErrorQueue => factory.GetProxy(options.PoisonQueueName);
+        private FakeQueueClientProxy ErrorQueue => factory.GetProxy(options.PoisonQueueName!);
 
         /// <summary>A published message is read back as an equal event, and deleted once the reader moves on.</summary>
         [Fact(DisplayName = "ReadAllMessagesAsync round-trips a message and deletes it")]
@@ -554,7 +554,7 @@ namespace Polochon.Messaging.AzureQueue.Tests
         private static string Serialize(AzureQueueInbox inbox, IIntegrationEvent message)
         {
             var queue = new FakeQueueClientProxyFactory();
-            var scratch = new PersistentInboxOptions { QueueEndpoint = "e", InboxQueueName = "scratch" };
+            var scratch = new PersistentInboxOptions { QueueEndpoint = "e", InboxQueueName = "scratch", PoisonQueueName = "scratch-poison" };
             var serializer = new AzureQueueInbox(queue, scratch, new AzureQueuePoisonQueue(queue, scratch, NullLogger<AzureQueuePoisonQueue>.Instance), NullLogger<AzureQueueInbox>.Instance);
             serializer.PublishMessageAsync(message, CancellationToken.None).AsTask().GetAwaiter().GetResult();
             return queue.GetProxy("scratch").SentMessages[0];

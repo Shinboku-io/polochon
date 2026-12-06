@@ -6,6 +6,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - Unreleased
+
+### Added
+
+- `ModuleNames.ToKebabCase` and `ModuleNames.ToSnakeCase` (`Polochon.Abstractions`): the names infrastructure
+  derives from a module's name (`OrderHistory` → `order-history`, `order_history`).
+- `QueueLocation` (`Polochon.Abstractions`): where one of a module's durable queues lives. Queue
+  implementations register one per queue in the module's services.
+- **No two modules share a queue.** At startup, the host fails when two modules report the same queue
+  (same technology and address), naming the queue and both modules. A shared inbox gave each module the
+  other's messages, and a shared poison queue requeued one module's messages into the other's inbox.
+
+### Changed (breaking)
+
+- **Azure Storage queues are named after their module by default** (`Polochon.Messaging.AzureQueue`).
+  `PersistentInboxOptions.InboxQueueName` is no longer required, and `PoisonQueueName` no longer defaults
+  to `error-queue`: left `null`, they become `{module}-inbox` and `{module}-poison`, the module's name in
+  kebab-case (`order-history-inbox`). Explicit names are kept. Names are checked against Azure's rules when
+  the module starts. `WithAzureQueueInbox` no longer uses the options instance itself, but a copy for each
+  module, so one instance holding only `QueueEndpoint` can serve every module.
+  `AzureQueueInbox` and `AzureQueuePoisonQueue`, when created directly, need their queue's name set.
+
+### Migrating from 0.9
+
+- **Azure poison queues.** A module that relied on the `error-queue` default now uses `{module}-poison`.
+  Polochon never creates queues: create it, then move what `error-queue` holds to the poison queue of the
+  module each message belongs to. To keep `error-queue` instead, set `PoisonQueueName = "error-queue"`:
+  possible for one module only, since two modules can no longer share it.
+
 ## [0.9.1] - 2026-12-05
 
 Patch release, fixing a design error in 0.9.0: a module's inbox and its poison queue are a pair, like

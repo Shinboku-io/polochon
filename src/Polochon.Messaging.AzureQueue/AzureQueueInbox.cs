@@ -39,6 +39,7 @@ namespace Polochon.Messaging.AzureQueue
 
         private readonly IQueueClientProxyFactory queueClientProxy;
         private readonly PersistentInboxOptions options;
+        private readonly string inboxQueueName;
         private readonly IPoisonQueue errorQueue;
         private readonly ILogger<AzureQueueInbox> logger;
         private readonly TimeProvider timeProvider;
@@ -54,6 +55,7 @@ namespace Polochon.Messaging.AzureQueue
         /// <param name="timeProvider">Paces the renewal of a received message's visibility. Defaults to <see cref="TimeProvider.System"/>.</param>
         /// <exception cref="ArgumentNullException">A required argument is <c>null</c>.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="options"/> is invalid - see <see cref="PersistentInboxOptions"/>.</exception>
+        /// <exception cref="ArgumentException"><see cref="PersistentInboxOptions.InboxQueueName"/> is not set: only <c>WithAzureQueueInbox</c> names it after the module.</exception>
         public AzureQueueInbox(IQueueClientProxyFactory queueClientProxy, PersistentInboxOptions options, IPoisonQueue errorQueue, ILogger<AzureQueueInbox> logger, TimeProvider? timeProvider = null)
         {
             ArgumentNullException.ThrowIfNull(queueClientProxy);
@@ -64,6 +66,8 @@ namespace Polochon.Messaging.AzureQueue
 
             this.queueClientProxy = queueClientProxy;
             this.options = options;
+            inboxQueueName = options.InboxQueueName
+                ?? throw new ArgumentException("InboxQueueName must be set to create an AzureQueueInbox directly: only WithAzureQueueInbox names it after the module.", nameof(options));
             this.errorQueue = errorQueue;
             this.logger = logger;
             this.timeProvider = timeProvider ?? TimeProvider.System;
@@ -74,7 +78,7 @@ namespace Polochon.Messaging.AzureQueue
 
         /// <summary>Gets a proxy for this inbox's own queue.</summary>
         protected IQueueClientProxy GetClientProxy()
-            => queueClientProxy.GetProxy(options.QueueEndpoint, options.InboxQueueName);
+            => queueClientProxy.GetProxy(options.QueueEndpoint, inboxQueueName);
 
         /// <summary>
         /// Deserializes a raw queue message into the integration event it carries, or <c>null</c>
@@ -156,7 +160,7 @@ namespace Polochon.Messaging.AzureQueue
                         logger.LogWarning(
                             "Inbox message {MessageId} in queue {InboxQueueName} received {DequeueCount} times without being handled: it is kept and retried, check why its handling keeps failing",
                             raw.MessageId,
-                            options.InboxQueueName,
+                            inboxQueueName,
                             raw.DequeueCount);
                     }
 
@@ -167,7 +171,7 @@ namespace Polochon.Messaging.AzureQueue
                         logger.LogWarning(
                             "Inbox message {MessageId} in queue {InboxQueueName} has type {MessageType}, unknown to this process: it is left in the queue and retried",
                             raw.MessageId,
-                            options.InboxQueueName,
+                            inboxQueueName,
                             envelope.MessageType);
                         continue;
                     }
@@ -300,7 +304,7 @@ namespace Polochon.Messaging.AzureQueue
         }
 
         private UnreadableMessage Unreadable(QueueMessage raw, string? messageType)
-            => new(options.InboxQueueName, raw.MessageId, messageType ?? UnknownMessageType, raw.Body.ToString(), (int)Math.Clamp(raw.DequeueCount, 1, int.MaxValue));
+            => new(inboxQueueName, raw.MessageId, messageType ?? UnknownMessageType, raw.Body.ToString(), (int)Math.Clamp(raw.DequeueCount, 1, int.MaxValue));
 
         private MessageEnvelope? TryReadEnvelope(string body)
         {
@@ -343,7 +347,7 @@ namespace Polochon.Messaging.AzureQueue
         /// </summary>
         private async Task DeadLetterUnreadableAsync(IQueueClientProxy queueClient, QueueMessage raw, string? messageType, Exception reason, CancellationToken cancellationToken)
         {
-            logger.LogWarning(reason, "Inbox message {MessageId} in queue {InboxQueueName} cannot be read: moving it to the poison queue", raw.MessageId, options.InboxQueueName);
+            logger.LogWarning(reason, "Inbox message {MessageId} in queue {InboxQueueName} cannot be read: moving it to the poison queue", raw.MessageId, inboxQueueName);
 
             await errorQueue.PublishUnreadableMessageAsync(Unreadable(raw, messageType), reason, cancellationToken);
             _ = await queueClient.DeleteMessageAsync(raw.MessageId, raw.PopReceipt, CancellationToken.None);

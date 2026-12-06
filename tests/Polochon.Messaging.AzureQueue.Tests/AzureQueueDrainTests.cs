@@ -58,8 +58,8 @@ namespace Polochon.Messaging.AzureQueue.Tests
                 time.Advance(options.RetryDelay);
             }
 
-            Assert.Equal([10L], factory.GetProxy(options.InboxQueueName).DequeueCounts);
-            Assert.Empty(factory.GetProxy(options.PoisonQueueName).SentMessages);
+            Assert.Equal([10L], factory.GetProxy(options.InboxQueueName!).DequeueCounts);
+            Assert.Empty(factory.GetProxy(options.PoisonQueueName!).SentMessages);
         }
 
         /// <summary>A handler throwing <see cref="PoisonMessageException"/> gets the message dead-lettered, then deleted.</summary>
@@ -75,8 +75,8 @@ namespace Polochon.Messaging.AzureQueue.Tests
 
             Assert.Equal(new Polochon.Messaging.InboxDrainResult(2, 1) { DeadLettered = 1 }, result);
             Assert.Null(result.Error);
-            Assert.Empty(factory.GetProxy(options.InboxQueueName).Remaining);
-            var error = Assert.Single(factory.GetProxy(options.PoisonQueueName).SentMessages);
+            Assert.Empty(factory.GetProxy(options.InboxQueueName!).Remaining);
+            var error = Assert.Single(factory.GetProxy(options.PoisonQueueName!).SentMessages);
             Assert.Contains(DrainEvent.Poison, error, StringComparison.Ordinal);
             Assert.Equal(["fine"], module.GetRequiredService<DrainRecorder>().Handled);
         }
@@ -88,13 +88,13 @@ namespace Polochon.Messaging.AzureQueue.Tests
             await using var provider = BuildServices();
             var module = await StartModuleAsync(provider);
             await module.GetRequiredService<IInboxWriter>().PublishMessageAsync(new DrainEvent(DrainEvent.Poison), CancellationToken.None);
-            factory.GetProxy(options.PoisonQueueName).SendFailure = new InvalidOperationException("Error queue down.");
+            factory.GetProxy(options.PoisonQueueName!).SendFailure = new InvalidOperationException("Error queue down.");
 
             var result = await module.ProcessInboxAsync();
 
             Assert.Equal("Error queue down.", result.Error?.Message);
             Assert.Equal(0, result.DeadLettered);
-            Assert.Single(factory.GetProxy(options.InboxQueueName).Remaining);
+            Assert.Single(factory.GetProxy(options.InboxQueueName!).Remaining);
         }
 
         /// <summary>A failing message does not hold back the messages after it.</summary>
@@ -111,7 +111,7 @@ namespace Polochon.Messaging.AzureQueue.Tests
             Assert.Equal(new Polochon.Messaging.InboxDrainResult(2, 1) { Error = result.Error }, result);
             Assert.NotNull(result.Error);
             Assert.Equal(["after"], module.GetRequiredService<DrainRecorder>().Handled);
-            Assert.Single(factory.GetProxy(options.InboxQueueName).Remaining);
+            Assert.Single(factory.GetProxy(options.InboxQueueName!).Remaining);
         }
 
         private static async Task<DrainModule> StartModuleAsync(ServiceProvider provider)

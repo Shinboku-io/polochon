@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using Microsoft.EntityFrameworkCore.Metadata.Conventions;
 using Microsoft.EntityFrameworkCore.Metadata.Conventions.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -40,11 +41,23 @@ namespace Polochon.Persistence.SqlServer
             }
         }
 
-        // Set by convention: an explicit HasDefaultSchema in OnModelCreating overrides it.
-        private sealed class ModuleSchemaConvention(string schema) : IModelInitializedConvention
+        // Set by convention: an explicit HasDefaultSchema in OnModelCreating overrides it. EF Core also
+        // builds its migrations history table's model with the context's conventions, but without its
+        // OnModelCreating: left alone, the history table would follow the module's schema even where the
+        // context keeps another one explicitly, and EF Core would no longer find the migrations already
+        // applied. So the history model keeps EF Core's own default (no schema, or MigrationsHistoryTable's).
+        private sealed class ModuleSchemaConvention(string schema) : IModelInitializedConvention, IModelFinalizingConvention
         {
             public void ProcessModelInitialized(IConventionModelBuilder modelBuilder, IConventionContext<IConventionModelBuilder> context)
                 => _ = modelBuilder.HasDefaultSchema(schema);
+
+            public void ProcessModelFinalizing(IConventionModelBuilder modelBuilder, IConventionContext<IConventionModelBuilder> context)
+            {
+                if (modelBuilder.Metadata.FindEntityType(typeof(HistoryRow)) is not null)
+                {
+                    _ = modelBuilder.HasDefaultSchema(null);
+                }
+            }
         }
 
         private sealed class ModuleModelCacheKeyFactory : IModelCacheKeyFactory

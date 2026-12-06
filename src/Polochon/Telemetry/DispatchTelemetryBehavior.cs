@@ -1,13 +1,14 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using Polochon.Abstractions.CQRS;
+using Polochon.Abstractions.Messaging;
 using Polochon.Abstractions.Results;
 using Polochon.Abstractions.Telemetry;
 
 namespace Polochon.Telemetry
 {
     /// <summary>
-    /// Traces and times every command and query a module handles. Registered as the module's outermost
+    /// Traces and times every command, query and worker message a module handles. Registered as the module's outermost
     /// pipeline behavior, so it covers every other behavior, the validators and the handler - and sees the
     /// final <see cref="CommandResult"/> of a command, including a failure a later behavior turned an
     /// exception into.
@@ -33,7 +34,7 @@ namespace Polochon.Telemetry
             duration = telemetry.Meter.CreateHistogram<double>(
                 PolochonTelemetry.MessageDurationMetric,
                 unit: "s",
-                description: "Duration of the commands and queries handled by a module.");
+                description: "Duration of the commands, queries and worker messages handled by a module.");
         }
 
         public async ValueTask<TResponse> HandleAsync(TRequest request, MessageHandlerDelegate<TResponse> next, CancellationToken cancellationToken)
@@ -83,8 +84,8 @@ namespace Polochon.Telemetry
         }
 
         private static string GetMessageKind()
-            => typeof(TRequest).GetInterfaces().Any(type => type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IQuery<>))
-                ? "query"
+            => typeof(IWorkerMessage).IsAssignableFrom(typeof(TRequest)) ? "worker_message"
+                : typeof(TRequest).GetInterfaces().Any(type => type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IQuery<>)) ? "query"
                 : "command";
 
         private void RecordDuration(long start, string? resultCode, string? errorType)

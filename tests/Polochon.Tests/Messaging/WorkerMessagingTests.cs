@@ -3,6 +3,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Polochon.Abstractions.Messaging;
 using Polochon.Abstractions.Modules;
+using Polochon.Abstractions.Results;
 using Polochon.Messaging;
 using Polochon.Modules;
 using Polochon.Tests.Domain;
@@ -56,7 +57,7 @@ namespace Polochon.Tests.Messaging
             Assert.Equal(5, result.Processed);
             Assert.Equal(4, result.Failed);
             Assert.Equal(3, result.DeadLettered);
-            _ = Assert.IsType<InvalidOperationException>(result.Error);
+            Assert.Equal(ResultCode.UnexpectedError, Assert.IsType<WorkerMessageHandlingException>(result.Error).Result.Result);
             Assert.Equal(["ok"], module.GetRequiredService<WorkLog>().Done);
 
             var poisoned = (await WorkerPoisonQueue(module).PeekAsync(null, 10, CancellationToken.None)).Messages;

@@ -14,7 +14,8 @@ namespace Polochon.Abstractions.Messaging
     /// Register it like any other <see cref="INotificationHandler{TNotification}"/>: it is discovered by the
     /// module's assembly scan. The worker message is written to the module's outbox at once
     /// (<see cref="IWorkerMessageSender.SendAsync"/>), and the event bus relays it to the module's worker
-    /// inbox. The module must declare a worker inbox and handle <typeparamref name="TMessage"/>: otherwise
+    /// inbox, where a Worker runs it through the module's message pipeline (its validators and pipeline
+    /// behaviors, then its one <see cref="IWorkerMessageHandler{TMessage}"/>), as a command would be. The module must declare a worker inbox and handle <typeparamref name="TMessage"/>: otherwise
     /// sending throws an <see cref="InvalidWorkerMessageException"/>, and the event stays in the inbox to be
     /// retried. Delivery being at least once, an event handled twice sends its worker message twice: handle
     /// worker messages idempotently.
@@ -38,7 +39,7 @@ namespace Polochon.Abstractions.Messaging
 
         /// <summary>
         /// Translates the integration event into the worker message to send. Keep this a pure mapping - no
-        /// I/O, no business rules: they belong in the worker message's handler.
+        /// I/O, no business rules: they belong in the worker message's validators and handler.
         /// </summary>
         /// <param name="integrationEvent">The event to translate.</param>
         /// <returns>The worker message to send.</returns>

@@ -12,8 +12,9 @@ namespace Polochon.Messaging
     /// integration event through the module's own notification pipeline - which is where a registered
     /// <see cref="IntegrationEventToCommandHandler{TEvent, TCommand}"/>, or any other
     /// <see cref="INotificationHandler{TNotification}"/>, reacts to it. For a module run as a Worker with
-    /// continuous processing, it reads the worker inbox instead, and hands every worker message to its
-    /// <see cref="IWorkerMessageHandler{TMessage}"/>.
+    /// continuous processing, it reads the worker inbox instead, and runs every worker message through the
+    /// module's message pipeline (behaviors, validators) to its <see cref="IWorkerMessageHandler{TMessage}"/>,
+    /// as a command.
     /// </summary>
     /// <remarks>
     /// <para>

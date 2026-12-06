@@ -211,8 +211,9 @@ namespace Polochon.Modules
         }
 
         /// <summary>
-        /// Reads this module's worker inbox until it is empty, handing every worker message to its handler,
-        /// as <see cref="ProcessInboxAsync"/> does for the inbox. Only for a module run as a Worker.
+        /// Reads this module's worker inbox until it is empty, running every worker message through the module's
+        /// message pipeline to its handler, with the settlement rules <see cref="ProcessInboxAsync"/> follows for
+        /// the inbox. Only for a module run as a Worker.
         /// </summary>
         internal Task<InboxDrainResult> ProcessWorkerInboxAsync(CancellationToken cancellationToken)
             => InboxDrainer.DrainWorkerAsync(this, GetRequiredService<ILogger<InboxProcessor>>(), InboxProcessingOptions.DefaultMaxConsecutiveFailures, cancellationToken);
@@ -290,7 +291,8 @@ namespace Polochon.Modules
         /// <summary>
         /// Configures the services only a Worker needs: called only where this module runs as a Worker
         /// (<c>p.Worker&lt;TModule&gt;()</c>), after <see cref="ConfigureAdditionalServices"/> and the
-        /// registration of the module's worker message handlers (<see cref="IWorkerMessageHandler{TMessage}"/>).
+        /// registration of the module's worker message handlers (<see cref="IWorkerMessageHandler{TMessage}"/>)
+        /// and of their validators.
         /// </summary>
         /// <remarks>
         /// Register here what the worker message handlers depend on and a Host must not have, e.g. a client
@@ -326,16 +328,21 @@ namespace Polochon.Modules
         /// </para>
         /// <para>
         /// A Worker also runs <see cref="ConfigureWorkerServices"/> and registers the module's worker message
-        /// handlers, after <see cref="ConfigureAdditionalServices"/>; a Host does neither.
+        /// handlers and their validators, after <see cref="ConfigureAdditionalServices"/>; a Host does neither.
+        /// In every mode, a worker message type with several handlers in the module's assemblies fails: like a
+        /// command, it has exactly one.
         /// </para>
         /// </remarks>
-        /// <exception cref="InvalidOperationException">A startup check failed, or the module was already initialized.</exception>
+        /// <exception cref="InvalidOperationException">A startup check failed, a worker message type has several handlers in the module's assemblies, or the module was already initialized.</exception>
         public async Task InitializeAsync(IModuleConfiguration? configuration = null)
         {
             if (serviceProvider is not null)
             {
                 throw new InvalidOperationException($"Module '{Name}' is already initialized.");
             }
+
+            // In every mode, so a Host or a facade fails as its Worker would.
+            WorkerMessageHandlers.ThrowIfSeveralHandlers(Name, types.SelectMany(a => a.GetTypes()));
 
             if (facade)
             {

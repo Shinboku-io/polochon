@@ -141,7 +141,11 @@ namespace Polochon.Mediation
                     }
                     else if (def == typeof(IMessageValidator<,>))
                     {
-                        _ = services.AddScoped(iface, type);
+                        // A worker message's validators, like its handler, are registered by a Worker alone.
+                        if (!typeof(IWorkerMessage).IsAssignableFrom(iface.GetGenericArguments()[0]))
+                        {
+                            _ = services.AddScoped(iface, type);
+                        }
                     }
                 }
             }

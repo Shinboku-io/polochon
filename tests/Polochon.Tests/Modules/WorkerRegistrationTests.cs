@@ -369,7 +369,7 @@ namespace Polochon.Tests.Modules
             Assert.Contains("module 'worker-module' (WorkerInbox)", exception.Message, StringComparison.Ordinal);
         }
 
-        /// <summary>The host logs how it runs each module, Workers and facades included.</summary>
+        /// <summary>The host logs how it runs each module, Workers and facades included, and their queues.</summary>
         [Fact(DisplayName = "The host logs each Worker's and facade's mode")]
         public async Task StartupLogsWorkersAndFacades()
         {
@@ -384,8 +384,8 @@ namespace Polochon.Tests.Modules
 
             Assert.Equal(
                 [
-                    $"Module {WorkerModule.ModuleName} runs here as: Worker, worker inbox processed continuously",
-                    $"Module {SecondWorkerModule.Name2} runs here as: facade",
+                    $"Module {WorkerModule.ModuleName}: Worker (worker inbox processed continuously); outbox memory, relayed here; inbox TestDurableInbox (poison TestDurablePoisonQueue); worker inbox TestDurableInbox (poison TestDurablePoisonQueue)",
+                    $"Module {SecondWorkerModule.Name2}: facade; outbox memory, relayed here; inbox TestDurableInbox (poison TestDurablePoisonQueue)",
                 ],
                 lines);
         }

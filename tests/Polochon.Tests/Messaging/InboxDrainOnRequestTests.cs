@@ -94,8 +94,8 @@ namespace Polochon.Tests.Messaging
 
             Assert.Equal(
                 [
-                    $"Module {SeededModule.ModuleName} runs here as: Host, inbox pump off (drained on request)",
-                    $"Module {OtherModule.ModuleName} runs here as: Host, inbox pump on",
+                    $"Module {SeededModule.ModuleName}: Host (inbox pump off, drained on request); outbox memory, relayed here; inbox memory",
+                    $"Module {OtherModule.ModuleName}: Host (inbox pump on); outbox memory, relayed here; inbox memory",
                 ],
                 lines);
         }

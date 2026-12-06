@@ -10,12 +10,14 @@ namespace Polochon.Modules
     {
         private readonly IEnumerable<IModularModule> modules;
         private readonly IEnumerable<ModuleRun> runs;
+        private readonly PolochonOptions options;
         private readonly ILogger<LifecycleService> logger;
 
-        public LifecycleService(IEnumerable<IModularModule> modules, IEnumerable<ModuleRun> runs, ILogger<LifecycleService> logger)
+        public LifecycleService(IEnumerable<IModularModule> modules, IEnumerable<ModuleRun> runs, PolochonOptions options, ILogger<LifecycleService> logger)
         {
             this.modules = modules;
             this.runs = runs;
+            this.options = options;
             this.logger = logger;
         }
 
@@ -36,14 +38,46 @@ namespace Polochon.Modules
 
             ThrowIfQueuesAreShared(modules);
 
-            // Say how each module runs here: an inbox nothing reads here fills up silently.
+            LogTopology();
+        }
+
+        // Say how each module runs here, where its queues are and who relays its outbox: an inbox nothing
+        // reads, or an outbox nothing relays, fills up silently.
+        private void LogTopology()
+        {
+            if (!logger.IsEnabled(LogLevel.Information))
+            {
+                return;
+            }
+
             var byType = runs.ToDictionary(run => run.ModuleType);
+            var relay = ModuleTopology.Relay(options.EnableEventBus);
             foreach (var module in modules)
             {
-                logger.LogInformation(
-                    "Module {Module} runs here as: {Mode}",
-                    module.Name,
-                    byType.TryGetValue(module.GetType(), out var run) ? run.Describe() : "facade");
+                var mode = byType.TryGetValue(module.GetType(), out var run) ? run.Describe() : "facade";
+                if (module is not ModuleBase described)
+                {
+                    logger.LogInformation("Module {Module}: {Mode}; outbox {Relay}", module.Name, mode, relay);
+                    continue;
+                }
+
+                var outbox = ModuleTopology.Outbox(described);
+                var inbox = ModuleTopology.Inbox(described);
+                if (ModuleTopology.WorkerInbox(described) is { } workerInbox)
+                {
+                    logger.LogInformation(
+                        "Module {Module}: {Mode}; outbox {Outbox}, {Relay}; inbox {Inbox}; worker inbox {WorkerInbox}",
+                        module.Name,
+                        mode,
+                        outbox,
+                        relay,
+                        inbox,
+                        workerInbox);
+                }
+                else
+                {
+                    logger.LogInformation("Module {Module}: {Mode}; outbox {Outbox}, {Relay}; inbox {Inbox}", module.Name, mode, outbox, relay, inbox);
+                }
             }
         }
 

@@ -19,7 +19,7 @@ namespace Polochon.Abstractions.Telemetry
         public const string AllModulesSourceName = ModuleSourcePrefix + "*";
 
         /// <summary>
-        /// Histogram of the duration, in seconds, of every command and query a module handles.
+        /// Histogram of the duration, in seconds, of every command, query and worker message a module handles.
         /// Its count is the number of messages handled.
         /// </summary>
         public const string MessageDurationMetric = "polochon.message.duration";
@@ -36,17 +36,17 @@ namespace Polochon.Abstractions.Telemetry
         public const string ModuleTag = "polochon.module";
 
         /// <summary>
-        /// Tag: the type name of the command or query handled, e.g. <c>CreateItemCommand</c>.
+        /// Tag: the type name of the command, query or worker message handled, e.g. <c>CreateItemCommand</c>.
         /// </summary>
         public const string MessageTypeTag = "polochon.message.type";
 
         /// <summary>
-        /// Tag: whether the message handled is a <c>command</c> or a <c>query</c>.
+        /// Tag: whether the message handled is a <c>command</c>, a <c>query</c> or a <c>worker_message</c>.
         /// </summary>
         public const string MessageKindTag = "polochon.message.kind";
 
         /// <summary>
-        /// Tag: the <c>ResultCode.Status</c> of a command returning a <c>CommandResult</c>, e.g. <c>OK</c>.
+        /// Tag: the <c>ResultCode.Status</c> of a command or worker message returning a <c>CommandResult</c>, e.g. <c>OK</c>.
         /// </summary>
         public const string ResultCodeTag = "polochon.result_code";
 

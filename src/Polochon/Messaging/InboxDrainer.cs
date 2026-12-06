@@ -5,6 +5,7 @@ using Polochon.Abstractions.CQRS;
 using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 using Polochon.Abstractions.Security;
+using Polochon.Mediation;
 using Polochon.Modules;
 using Polochon.Security;
 
@@ -12,8 +13,8 @@ namespace Polochon.Messaging
 {
     /// <summary>
     /// Reads a module's inbox until it is empty and republishes every integration event through the
-    /// module's own notification pipeline - or reads its worker inbox and hands every worker message to
-    /// its handlers. Shared by the <see cref="InboxProcessor"/> background loop and the drains
+    /// module's own notification pipeline - or reads its worker inbox and runs every worker message through
+    /// the module's message pipeline, as a command. Shared by the <see cref="InboxProcessor"/> background loop and the drains
     /// (<see cref="ModuleBase.ProcessInboxAsync"/>, <c>DrainWorkersAsync</c>), so all handle a message
     /// exactly the same way.
     /// </summary>
@@ -177,8 +178,10 @@ namespace Polochon.Messaging
         }
 
         /// <summary>
-        /// Hands a worker message to its handlers. A message of another kind (e.g. an integration event,
-        /// which belongs in the inbox), or one no handler handles here, is reported as poison.
+        /// Runs a worker message through the module's message pipeline, as a command: its pipeline behaviors and
+        /// validators, then its one handler. A failed result is reported as a <see cref="WorkerMessageHandlingException"/>,
+        /// poison when it is a validation failure. A message of another kind (e.g. an integration event, which
+        /// belongs in the inbox), or one no handler handles here, is reported as poison.
         /// </summary>
         private static async Task<Exception?> HandleWorkerMessageAsync(IServiceProvider services, IQueuedMessage message)
         {
@@ -189,9 +192,13 @@ namespace Polochon.Messaging
             }
 
             // Not the caller's token: let an in-flight message finish even while shutting down.
-            return await WorkerMessageHandlers.HandleAsync(services, workerMessage, CancellationToken.None)
-                ? null
-                : new PoisonMessageException($"No worker message handler (IWorkerMessageHandler<{message.GetType().Name}>) is registered for '{message.GetType().FullName}' in this Worker.");
+            var result = await services.GetRequiredService<PolochonDispatcher>().SendWorkerMessageAsync(workerMessage, CancellationToken.None);
+            return result switch
+            {
+                null => new PoisonMessageException($"No worker message handler (IWorkerMessageHandler<{message.GetType().Name}>) is registered for '{message.GetType().FullName}' in this Worker."),
+                { IsSuccess: true } => null,
+                _ => new WorkerMessageHandlingException(workerMessage, result),
+            };
         }
 
         private static async Task RetryLaterAsync(InboxMessage received, Exception failure, ModuleBase module, string queue, ILogger logger)

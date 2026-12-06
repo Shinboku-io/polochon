@@ -1,3 +1,6 @@
+using Polochon.Abstractions.CQRS;
+using Polochon.Abstractions.Results;
+
 namespace Polochon.Abstractions.Messaging
 {
     /// <summary>
@@ -19,12 +22,19 @@ namespace Polochon.Abstractions.Messaging
     /// worker inbox and handle the message's type, or sending fails.
     /// </para>
     /// <para>
+    /// A Worker handles a worker message like a command, through the module's message pipeline: the kernel's
+    /// behaviors (telemetry, <see cref="CommandResult"/> reporting, user identity), the module's
+    /// <see cref="IPipelineBehavior{TRequest, TResponse}"/>s and <see cref="IMessageValidator{TRequest, TResponse}"/>s
+    /// (which therefore see it as an <see cref="IMessage{TResponse}"/> of <see cref="CommandResult"/>), then its one
+    /// handler. It is not an <see cref="ICommand"/>: no dispatcher sends it, only the module's Worker runs it.
+    /// </para>
+    /// <para>
     /// Like an integration event, a worker message is an immutable record, stored by its type name and JSON,
     /// and handled idempotently: delivery is at least once. It carries what its handler needs, including who
     /// asked for the work when that matters.
     /// </para>
     /// </remarks>
-    public interface IWorkerMessage : IQueuedMessage
+    public interface IWorkerMessage : IQueuedMessage, IMessage<CommandResult>
     {
     }
 }

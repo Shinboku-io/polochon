@@ -18,10 +18,10 @@ namespace Polochon.Modules
         /// <summary>How this process runs the module, for the startup log.</summary>
         public string Describe() => (Mode, IsProcessedContinuously) switch
         {
-            (ModuleMode.Host, true) => "Host, inbox pump on",
-            (ModuleMode.Host, false) => "Host, inbox pump off (drained on request)",
-            (ModuleMode.Worker, true) => "Worker, worker inbox processed continuously",
-            (ModuleMode.Worker, false) => "Worker, worker inbox drained on request",
+            (ModuleMode.Host, true) => "Host (inbox pump on)",
+            (ModuleMode.Host, false) => "Host (inbox pump off, drained on request)",
+            (ModuleMode.Worker, true) => "Worker (worker inbox processed continuously)",
+            (ModuleMode.Worker, false) => "Worker (worker inbox drained on request)",
             _ => "facade",
         };
     }

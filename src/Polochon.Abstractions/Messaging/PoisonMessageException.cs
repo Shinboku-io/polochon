@@ -49,6 +49,7 @@ namespace Polochon.Abstractions.Messaging
         ///   <item>a <see cref="PoisonMessageException"/>;</item>
         ///   <item>a <see cref="MessageValidationException"/>;</item>
         ///   <item>an <see cref="IntegrationEventHandlingException"/> flagged as poison (see <see cref="IntegrationEventHandlingException.IsPoison"/>: by default, its command failed validation);</item>
+        ///   <item>a <see cref="WorkerMessageHandlingException"/> flagged as poison (see <see cref="WorkerMessageHandlingException.IsPoison"/>: the worker message failed validation);</item>
         ///   <item>an <see cref="AggregateException"/> whose inner exceptions are all poison.</item>
         /// </list>
         /// </summary>
@@ -63,6 +64,7 @@ namespace Polochon.Abstractions.Messaging
             {
                 PoisonMessageException or MessageValidationException => true,
                 IntegrationEventHandlingException handling => handling.IsPoison,
+                WorkerMessageHandlingException handling => handling.IsPoison,
                 AggregateException aggregate => aggregate.InnerExceptions.Count > 0 && aggregate.InnerExceptions.All(IsPoison),
                 _ => false,
             };

@@ -242,9 +242,13 @@ namespace Polochon.Messaging
 
         /// <summary>
         /// Drains, one after the other, the worker inbox of every module this host runs as a Worker processing
-        /// on request (not <see cref="WithContinuousProcessing"/>): each worker message is handed to its
-        /// <see cref="Abstractions.Messaging.IWorkerMessageHandler{TMessage}"/>, in a DI scope of its own, as
-        /// the system identity, with the settlement rules of an inbox (see <see cref="ModuleBase.ProcessInboxAsync"/>).
+        /// on request (not <see cref="WithContinuousProcessing"/>): each worker message goes through the module's
+        /// message pipeline, as a command - its pipeline behaviors and validators, then its one
+        /// <see cref="Abstractions.Messaging.IWorkerMessageHandler{TMessage}"/> - in a DI scope of its own, as
+        /// the system identity. Success completes it; a validation failure (a failed result, or a validator's
+        /// <see cref="Abstractions.CQRS.MessageValidationException"/>) or a <see cref="Abstractions.Messaging.PoisonMessageException"/>
+        /// moves it to the worker poison queue; any other failure leaves it in the worker inbox, retried later
+        /// (see <see cref="ModuleBase.ProcessInboxAsync"/>).
         /// Then relays once what the handlers published, when this host runs the event bus.
         /// </summary>
         /// <remarks>

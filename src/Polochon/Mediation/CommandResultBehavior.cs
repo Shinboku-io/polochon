@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using Polochon.Abstractions.CQRS;
+using Polochon.Abstractions.Messaging;
 using Polochon.Abstractions.Results;
 
 namespace Polochon.Mediation
@@ -12,7 +13,9 @@ namespace Polochon.Mediation
     ///   <item><see cref="MessageValidationException"/> reports its code, or <see cref="ResultCode.ValidationFailed"/>, and every validation failure in <see cref="CommandResult.Errors"/>.</item>
     ///   <item>Any other exception is logged and reported as <see cref="ResultCode.UnexpectedError"/>.</item>
     /// </list>
-    /// Cancellation still propagates. Messages with any other response type pass through untouched.
+    /// Cancellation still propagates. For a worker message (<see cref="IWorkerMessage"/>), a
+    /// <see cref="PoisonMessageException"/> or a <see cref="MessageValidationException"/> propagates too: the
+    /// Worker moves the message to its poison queue. Messages with any other response type pass through untouched.
     /// Register it first so it runs outermost, around the other behaviors, the validators and the
     /// handler (and so around the unit of work the handler commits).
     /// </summary>
@@ -46,6 +49,12 @@ namespace Polochon.Mediation
             try
             {
                 return await next();
+            }
+            catch (Exception ex) when (request is IWorkerMessage && ex is PoisonMessageException or MessageValidationException)
+            {
+                // A Worker settles the message from the exception: the message is invalid, so it goes to the
+                // poison queue - whatever code a validator gave - rather than being retried as a failed result.
+                throw;
             }
             catch (BusinessRuleException ex)
             {

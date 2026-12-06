@@ -67,8 +67,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fails the module's startup.
 - **Worker messages** (`Polochon.Abstractions.Messaging`): `IWorkerMessage`, a message a module sends itself
   through its outbox to its own worker inbox, and `IWorkerMessageHandler<TMessage>`, which handles it in a
-  Worker, in a DI scope of its own, as the system identity, with the inbox's settlement rules (invalid:
-  worker poison queue; failed: retried; several failures in a row stop the drain). A module sends them:
+  Worker and returns a `CommandResult`, like an `ICommandHandler<TCommand>`. `IWorkerMessage` is an
+  `IMessage<CommandResult>` but not an `ICommand`: no dispatcher sends it, only the module's Worker runs it.
+  A Worker runs each worker message **through the module's message pipeline, as a command**, in a DI scope
+  of its own, as the system identity: the kernel's behaviors (telemetry, tagged
+  `polochon.message.kind=worker_message`; `CommandResultBehavior`, which reports an exception as
+  `UNEXPECTED_ERROR` and logs it; user identity), the module's `IPipelineBehavior<TRequest, TResponse>`s and
+  `IMessageValidator<TRequest, TResponse>`s, then its handler. A worker message type has exactly one
+  handler in its module: a module with several fails when it starts, in every mode. Its handler and its
+  validators are registered in Worker mode only. The outcome settles the message: success completes it; a
+  validator's `MessageValidationException` (whatever its code), a `PoisonMessageException`, a failed result
+  that is a validation failure (`IntegrationEventHandlingException.IsValidationFailure`) or an unreadable
+  message moves it to the worker poison queue; any other failed result or exception leaves it in the worker
+  inbox, retried later, and several failures in a row stop the drain. A failed result is reported as a
+  `WorkerMessageHandlingException` (its `Result`, and `IsPoison`, which `PoisonMessageException.IsPoison`
+  honours) in the poison queue and in `InboxDrainResult.Error`. A module sends them:
   from its entities, `Entity<TIdentifier>.AddWorkerMessage` (`IWorkerMessageSource`), saved by the unit of
   work in the commit's transaction; at once, with `IWorkerMessageSender.SendAsync` (registered in every
   module); or from an integration event, with `IntegrationEventToWorkerMessageHandler<TEvent, TMessage>`.
@@ -85,8 +98,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `UnitOfWork<TContext>` has a constructor taking the module's `IWorkerMessageSender`, to save the worker
   messages its entities raise. `AddPolochonConventions` (and `IgnoreRaisedEvents`) ignore an entity's
   `WorkerMessages`.
-- At startup, the host logs one line per module saying how it runs it: Host with its pump on or off,
-  Worker draining or continuous, or facade.
+- At startup, the host logs one structured line per module (Information) saying what a person needs to
+  understand the deployment: how it runs the module (Host with its pump on or off, Worker draining or
+  continuous, or facade); where each of its queue pairs is - the outbox and its error queue, the inbox and
+  its poison queue, the worker inbox pair when declared - from the `QueueLocation`s its queues report
+  (never a secret), `memory` for the in-memory ones, or the queue's type name when it reports none; and
+  who relays its outbox (`relayed here` where the event bus runs, `relayed by another process` otherwise).
+  E.g. `Module Monitoring: Worker (worker inbox drained on request); outbox SQL Server sql01/app/monitoring.OutboxMessages (errors sql01/app/monitoring.OutboxErrorMessages), relayed by another process; inbox Azure Storage Queue acct.queue.core.windows.net/monitoring-inbox (poison acct.queue.core.windows.net/monitoring-poison); worker inbox ...`.
+  Fields: `Module`, `Mode`, `Outbox`, `Relay`, `Inbox`, `WorkerInbox`.
 - Startup checks: a facade or a Worker whose inbox is the in-memory one fails in a process running the
   event bus (nothing would read what it delivers there); a Worker, like a Host, fails in a process without
   the event bus when its outbox is the in-memory one; a local module with worker message handlers fails
@@ -101,6 +120,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0.9.0; `AddPolochonInbox` maps it with the inbox table (do not call both).
 - The SQL Server outbox builds its statements once per model rather than per context type, so two modules
   sharing a context type, each with its own default schema, each use their own tables.
+- `DispatchTelemetryBehavior` tags a worker message `polochon.message.kind=worker_message` (`PolochonTelemetry`
+  documents the new value), and `CommandResultBehavior` lets a worker message's `PoisonMessageException` and
+  `MessageValidationException` through, so the Worker moves it to the poison queue; for commands and
+  queries, both behave as before.
 - A unit of work's `RollbackAsync` also discards the integration events collected by a commit that failed,
   so a later commit does not publish them.
 
@@ -156,7 +179,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   durable still fails with the in-memory poison queue.
 - `IModularModule` gains `WorkerInbox` and `CanHandleWorkerMessage`: a custom implementation must add them.
 - One process runs a module in one way: `Host<T>` and `Worker<T>` of the same module throw.
-- The startup log's "not processed automatically" line is replaced by one line per module saying how it runs.
+- The startup log's "not processed automatically" line is replaced by one line per module saying how it
+  runs, where its queues are and who relays its outbox (see Added): a log query on the old text must change.
 
 ### Migrating from 0.9
 

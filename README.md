@@ -183,7 +183,16 @@ When the host starts, a module fails, naming itself, when:
 - it is a facade or a Worker in a process running the event bus, and its inbox is the in-memory one: nothing would read the events delivered there;
 - it runs (Host or Worker) in a process `WithoutEventBus()` and its outbox is the in-memory one, which the process relaying it could not read;
 - it is local and has worker message handlers: declare it with a worker inbox and run a Worker for it;
+- it has several handlers for one worker message type: like a command, a worker message has one;
 - two modules have the same name, or two queues the same address.
+
+Once every module has started, the host logs one line per module (Information, structured: `Module`, `Mode`, `Outbox`, `Relay`, `Inbox`, `WorkerInbox`) saying how this process runs it, where each of its queue pairs is, and who relays its outbox:
+
+```text
+Module Monitoring: Worker (worker inbox drained on request); outbox SQL Server sql01/app/monitoring.OutboxMessages (errors sql01/app/monitoring.OutboxErrorMessages), relayed by another process; inbox Azure Storage Queue acct.queue.core.windows.net/monitoring-inbox (poison acct.queue.core.windows.net/monitoring-poison); worker inbox Azure Storage Queue acct.queue.core.windows.net/monitoring-worker (poison acct.queue.core.windows.net/monitoring-worker-poison)
+```
+
+The mode is `Host (inbox pump on)`, `Host (inbox pump off, drained on request)`, `Worker (worker inbox drained on request)`, `Worker (worker inbox processed continuously)` or `facade`. Queues are named by the location their implementation reports (never a credential), `memory` for the in-memory ones, or by their type when a custom queue reports none. The outbox is `relayed here` where the process runs the event bus, `relayed by another process` otherwise. Check it after a deployment: an inbox nothing processes, or an outbox nothing relays, fills up silently.
 
 ### Inbox processing
 
@@ -195,7 +204,7 @@ Turn the pump off with `h.WithoutInboxProcessing()` where another process handle
 - `services.DrainInboxesAsync()` does the same on a host already started, and returns each module's result;
 - `services.DrainInboxAsync<TModule>()` drains one module's inbox.
 
-A drain relays only when the host runs the event bus, and refuses a facade, a Worker, or a Host whose pump is on. At startup, the host logs how it runs each module.
+A drain relays only when the host runs the event bus, and refuses a facade, a Worker, or a Host whose pump is on. At startup, the host logs how it runs each module (see [Checks](#checks)).
 
 ### Workers and worker messages
 
@@ -214,7 +223,9 @@ p.Worker<MonitoringModule>();   // job: return await host.RunWorkerAsync();
 
 - A command's entities raise worker messages (`AddWorkerMessage`, through `IWorkerMessageSource`): the unit of work saves them through the outbox, in the commit's transaction. Elsewhere, `IWorkerMessageSender.SendAsync` writes one to the outbox at once, and `IntegrationEventToWorkerMessageHandler<TEvent, TMessage>` maps an integration event to one.
 - The event bus relays a worker message to the worker inbox of the module that sent it, never to another module.
-- A Worker handles them with `IWorkerMessageHandler<TMessage>`, registered only in Worker mode, with the module's `ConfigureWorkerServices`; a Host builds neither. `host.RunWorkerAsync()` drains the worker inbox once and returns an exit code (`0`, `1`, `2` as above); `services.DrainWorkersAsync()` drains from a running host; `w.WithContinuousProcessing()` processes it until the process stops instead.
+- A Worker handles each one like a command: through the module's message pipeline - the kernel's behaviors (telemetry, `CommandResult` reporting, user identity), the module's pipeline behaviors and validators (`IMessageValidator<TMessage, CommandResult>`) - to its one `IWorkerMessageHandler<TMessage>`, which returns a `CommandResult`, in a DI scope of its own, as the system identity. A worker message is an `IMessage<CommandResult>`, not an `ICommand`: no dispatcher sends it.
+- The outcome settles it: success completes it; a validator's rejection, a `PoisonMessageException` or a failed result that is a validation failure moves it to the worker poison queue; any other failure (a failed result, or an exception, reported as `UNEXPECTED_ERROR`) leaves it in the worker inbox, retried later.
+- The handlers and their validators are registered only in Worker mode, with the module's `ConfigureWorkerServices`; a Host builds none of them. `host.RunWorkerAsync()` drains the worker inbox once and returns an exit code (`0`, `1`, `2` as above); `services.DrainWorkersAsync()` drains from a running host; `w.WithContinuousProcessing()` processes it until the process stops instead.
 - The worker inbox pair is always durable: `WithWorker` offers `WithAzureQueueInbox`, `WithSqlServerInbox<TContext>` (tables mapped by `modelBuilder.AddPolochonWorkerInbox()`) and `WithDurableInbox`. In the module's container, its queues are keyed services (`PolochonQueueKeys.Worker`) of the usual contracts.
 
 ## Message scope: return fully resolved objects

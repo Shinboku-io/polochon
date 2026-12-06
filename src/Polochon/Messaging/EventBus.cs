@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 using Polochon.Abstractions.Modules;
 
@@ -31,6 +32,11 @@ namespace Polochon.Messaging
     /// Only as durable as the outboxes and inboxes it relays between. With durable ones, a message
     /// is delivered at least once: integration events are immutable records, and their handlers
     /// must be idempotent.
+    /// </para>
+    /// <para>
+    /// Only integration events are relayed. An outbox message of another kind of
+    /// <see cref="IQueuedMessage"/> has no route here: it is moved to the outbox's error queue
+    /// (<see cref="IOutboxReader.DeadLetterAsync"/>), from which an operator can requeue it.
     /// </para>
     /// </remarks>
     public class EventBus : BackgroundService
@@ -145,10 +151,15 @@ namespace Polochon.Messaging
         /// </summary>
         private async Task RelayAsync(IModularModule module, OutboxMessage pending, CancellationToken token)
         {
-            var item = pending.Message;
-            logger.LogDebug("Found message {MessageType} ({MessageId}) in module {Type}", item.GetType(), pending.MessageId, module.GetType());
+            logger.LogDebug("Found message {MessageType} ({MessageId}) in module {Type}", pending.Message.GetType(), pending.MessageId, module.GetType());
 
-            var (destinations, unreachable) = Destinations(module, pending);
+            if (pending.Message is not IIntegrationEvent item)
+            {
+                await DeadLetterUnroutableAsync(module, pending, token);
+                return;
+            }
+
+            var (destinations, unreachable) = Destinations(module, pending, item);
             var remaining = new List<string>(unreachable);
             TimeSpan? delay = null;
 
@@ -232,17 +243,45 @@ namespace Polochon.Messaging
         }
 
         /// <summary>
+        /// Moves an outbox message that is not an integration event to the outbox's error queue:
+        /// the bus has no route for its kind, and never drops a message. If the error queue fails,
+        /// the message stays in the outbox, to be read again.
+        /// </summary>
+        private async Task DeadLetterUnroutableAsync(IModularModule module, OutboxMessage pending, CancellationToken token)
+        {
+            var type = pending.Message.GetType();
+            logger.LogError(
+                "Message {MessageType} ({MessageId}) of module {Module} is not an integration event, and the event bus has no route for its kind: moved to the outbox error queue",
+                type,
+                pending.MessageId,
+                module.Name);
+
+            try
+            {
+                await module.Outbox.DeadLetterAsync(
+                    pending,
+                    pending.Destinations ?? [],
+                    new InvalidOperationException($"No route for queued messages of kind '{type.FullName}': the event bus only relays integration events ({nameof(IIntegrationEvent)})."),
+                    token);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Error moving message {MessageId} to the outbox error queue of module {Type}", pending.MessageId, module.GetType());
+            }
+        }
+
+        /// <summary>
         /// The modules to deliver <paramref name="pending"/> to. Check 1: only modules with a handler
         /// for the event's type - mirroring how a command or query is routed to the module owning
         /// it, except an event may have several. A retried message only goes to the modules still
         /// to deliver to; those of them this process cannot deliver to (not registered, or not
         /// handling the event here) are returned as unreachable, to be kept, never dropped.
         /// </summary>
-        private (IReadOnlyList<IModularModule> Destinations, IReadOnlyList<string> Unreachable) Destinations(IModularModule source, OutboxMessage pending)
+        private (IReadOnlyList<IModularModule> Destinations, IReadOnlyList<string> Unreachable) Destinations(IModularModule source, OutboxMessage pending, IIntegrationEvent integrationEvent)
         {
             if (pending.Destinations is not { } names)
             {
-                return ([.. modules.Where(x => x != source && x.CanHandleIntegrationEvent(pending.Message))], []);
+                return ([.. modules.Where(x => x != source && x.CanHandleIntegrationEvent(integrationEvent))], []);
             }
 
             var destinations = new List<IModularModule>();
@@ -250,7 +289,7 @@ namespace Polochon.Messaging
             foreach (var name in names)
             {
                 var destination = modules.FirstOrDefault(x => x != source && string.Equals(x.Name, name, StringComparison.Ordinal));
-                if (destination is not null && destination.CanHandleIntegrationEvent(pending.Message))
+                if (destination is not null && destination.CanHandleIntegrationEvent(integrationEvent))
                 {
                     destinations.Add(destination);
                 }

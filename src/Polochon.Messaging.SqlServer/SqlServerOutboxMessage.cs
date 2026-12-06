@@ -1,4 +1,3 @@
-using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 
 namespace Polochon.Messaging.SqlServer
@@ -9,7 +8,7 @@ namespace Polochon.Messaging.SqlServer
     /// </summary>
     internal sealed class SqlServerOutboxMessage : OutboxMessage
     {
-        public SqlServerOutboxMessage(object owner, long sequence, Guid leaseId, Guid messageId, IIntegrationEvent message, int attempt, IReadOnlyCollection<string>? destinations)
+        public SqlServerOutboxMessage(object owner, long sequence, Guid leaseId, Guid messageId, IQueuedMessage message, int attempt, IReadOnlyCollection<string>? destinations)
             : base(messageId, message, attempt, destinations)
         {
             Owner = owner;

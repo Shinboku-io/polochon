@@ -1,6 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 using Polochon.Abstractions.Modules;
 using Polochon.Messaging;
@@ -39,7 +38,7 @@ namespace Polochon.Tests
         public QueueMonitorCapabilities Capabilities => ((IPoisonQueueMonitor)inner).Capabilities;
 
         /// <inheritdoc/>
-        public ValueTask PublishFailedMessageAsync(IIntegrationEvent message, Exception exception, CancellationToken cancellationToken)
+        public ValueTask PublishFailedMessageAsync(IQueuedMessage message, Exception exception, CancellationToken cancellationToken)
             => inner.PublishFailedMessageAsync(message, exception, cancellationToken);
 
         /// <inheritdoc/>

@@ -3,7 +3,6 @@ using System.Runtime.CompilerServices;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Polochon.Abstractions.CQRS;
-using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 using Polochon.Abstractions.Modules;
 using Polochon.Modules;
@@ -191,7 +190,7 @@ namespace Polochon.Messaging.SqlServer.Tests
         /// <summary>Stands for a durable poison queue: these tests never dead-letter.</summary>
         private sealed class StandInPoisonQueue : IPoisonQueue
         {
-            public ValueTask PublishFailedMessageAsync(IIntegrationEvent message, Exception exception, CancellationToken cancellationToken)
+            public ValueTask PublishFailedMessageAsync(IQueuedMessage message, Exception exception, CancellationToken cancellationToken)
                 => ValueTask.CompletedTask;
 
             public ValueTask PublishUnreadableMessageAsync(UnreadableMessage message, Exception exception, CancellationToken cancellationToken)
@@ -201,9 +200,9 @@ namespace Polochon.Messaging.SqlServer.Tests
         /// <summary>Stands for a durable inbox: records what it is given, and is read empty.</summary>
         private sealed class RecordingInbox : IInbox
         {
-            private readonly List<IIntegrationEvent> received = [];
+            private readonly List<IQueuedMessage> received = [];
 
-            public IReadOnlyList<IIntegrationEvent> Received
+            public IReadOnlyList<IQueuedMessage> Received
             {
                 get
                 {
@@ -214,7 +213,7 @@ namespace Polochon.Messaging.SqlServer.Tests
                 }
             }
 
-            public ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
+            public ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken)
             {
                 lock (received)
                 {
@@ -224,7 +223,7 @@ namespace Polochon.Messaging.SqlServer.Tests
                 return ValueTask.CompletedTask;
             }
 
-            public MessageValidation Validate(IIntegrationEvent message) => MessageValidation.Valid;
+            public MessageValidation Validate(IQueuedMessage message) => MessageValidation.Valid;
 
             public async IAsyncEnumerable<InboxMessage> ReceiveMessagesAsync([EnumeratorCancellation] CancellationToken cancellationToken)
             {
@@ -232,7 +231,7 @@ namespace Polochon.Messaging.SqlServer.Tests
                 yield break;
             }
 
-            public async IAsyncEnumerable<IIntegrationEvent> ReadAllMessagesAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+            public async IAsyncEnumerable<IQueuedMessage> ReadAllMessagesAsync([EnumeratorCancellation] CancellationToken cancellationToken)
             {
                 await Task.CompletedTask;
                 yield break;

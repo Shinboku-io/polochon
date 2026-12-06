@@ -3,7 +3,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Polochon.Abstractions.Domain;
+using Polochon.Abstractions.CQRS;
 using Polochon.Abstractions.Messaging;
 
 namespace Polochon.Messaging.SqlServer
@@ -42,7 +42,7 @@ namespace Polochon.Messaging.SqlServer
         /// </summary>
         /// <param name="scopeFactory">Creates the DI scope each database operation resolves its <see cref="IDbContextFactory{TContext}"/> from.</param>
         /// <param name="logger">Logger, resolved through the standard Microsoft.Extensions.Logging pipeline.</param>
-        /// <param name="serializerOptions">How integration events are serialized into the table, or <c>null</c> for <see cref="JsonSerializerDefaults.General"/>: the inbox's (<see cref="SqlServerInboxOptions.SerializerOptions"/>).</param>
+        /// <param name="serializerOptions">How messages are serialized into the table, or <c>null</c> for <see cref="JsonSerializerDefaults.General"/>: the inbox's (<see cref="SqlServerInboxOptions.SerializerOptions"/>).</param>
         /// <exception cref="ArgumentNullException">A required argument is <c>null</c>.</exception>
         public SqlServerPoisonQueue(IServiceScopeFactory scopeFactory, ILogger<SqlServerPoisonQueue<TContext>> logger, JsonSerializerOptions? serializerOptions = null)
         {
@@ -60,7 +60,7 @@ namespace Polochon.Messaging.SqlServer
 
         /// <inheritdoc/>
         /// <exception cref="Exception">The row could not be written.</exception>
-        public ValueTask PublishFailedMessageAsync(IIntegrationEvent message, Exception exception, CancellationToken cancellationToken)
+        public ValueTask PublishFailedMessageAsync(IQueuedMessage message, Exception exception, CancellationToken cancellationToken)
             => core.PublishFailedMessageAsync(message, exception, cancellationToken);
 
         /// <inheritdoc/>
@@ -122,7 +122,7 @@ namespace Polochon.Messaging.SqlServer
         public QueueMonitorCapabilities Capabilities => QueueMonitorCapabilities.All;
 
         /// <inheritdoc/>
-        public async ValueTask PublishFailedMessageAsync(IIntegrationEvent message, Exception exception, CancellationToken cancellationToken)
+        public async ValueTask PublishFailedMessageAsync(IQueuedMessage message, Exception exception, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(message);
             ArgumentNullException.ThrowIfNull(exception);
@@ -144,12 +144,12 @@ namespace Polochon.Messaging.SqlServer
                     MessageType = Truncate(JsonRoundTrip.TypeName(message.GetType()), ModelBuilderExtensions.MaxMessageTypeLength),
                     Content = content,
                     Error = exception.ToString(),
-                    SourceMessageId = message.Id.ToString(),
+                    SourceMessageId = (message as INotification)?.Id.ToString(),
                     Attempt = 1,
                 },
                 cancellationToken);
 
-            logger.LogError(exception, "Message {MessageType} ({MessageId}) moved to the poison queue", message.GetType(), message.Id);
+            logger.LogError(exception, "Message {MessageType} ({MessageId}) moved to the poison queue", message.GetType(), (message as INotification)?.Id);
         }
 
         /// <inheritdoc/>
@@ -259,7 +259,7 @@ namespace Polochon.Messaging.SqlServer
 
                 if (Rebuild(row) is not { } message)
                 {
-                    return new RequeueResult(RequeueOutcome.Unreadable, $"Message '{messageId}' cannot be read back as an integration event of type '{row.MessageType}' by this process.");
+                    return new RequeueResult(RequeueOutcome.Unreadable, $"Message '{messageId}' cannot be read back as a queued message of type '{row.MessageType}' by this process.");
                 }
 
                 var validation = inbox.Validate(message);
@@ -314,17 +314,17 @@ namespace Polochon.Messaging.SqlServer
             return deleted;
         }
 
-        private IIntegrationEvent? Rebuild(TRecord row)
+        private IQueuedMessage? Rebuild(TRecord row)
         {
             var type = Type.GetType(row.MessageType, throwOnError: false);
-            if (type is null || type.IsAbstract || !typeof(IIntegrationEvent).IsAssignableFrom(type) || string.IsNullOrEmpty(row.Content))
+            if (type is null || type.IsAbstract || !typeof(IQueuedMessage).IsAssignableFrom(type) || string.IsNullOrEmpty(row.Content))
             {
                 return null;
             }
 
             try
             {
-                return JsonSerializer.Deserialize(row.Content, type, serializerOptions) as IIntegrationEvent;
+                return JsonSerializer.Deserialize(row.Content, type, serializerOptions) as IQueuedMessage;
             }
             catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException or ArgumentException)
             {

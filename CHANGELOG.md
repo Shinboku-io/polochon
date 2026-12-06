@@ -39,6 +39,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   databases do not.
 - `InboxRecordBase` and `PoisonRecordBase`: the columns of an inbox table and of a poison table, so one
   context can map several inbox pairs, each with its own record types (`InboxRecord`, `PoisonRecord`).
+- `IQueuedMessage` (`Polochon.Abstractions.Messaging`): what a module's queues carry - its outbox and
+  outbox error queue, its inbox and poison queue - stored by its type name and JSON payload.
+  `IIntegrationEvent` extends it: integration events are one kind of queued message; other kinds,
+  internal to a module, are to travel through the same queues.
 
 ### Changed
 
@@ -64,6 +68,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `HasDefaultSchema`. Two modules sharing a context type each get their own model. When a module starts, it
   fails if its context's migrations put a table in another schema than its model does, saying how to fix
   it. `Polochon.Persistence.SqlServer` now depends on `Polochon`, for that check.
+- **The queue contracts take `IQueuedMessage`, not `IIntegrationEvent`** (`Polochon.Abstractions`,
+  `Polochon`). `IOutboxWriter.PublishMessageAsync` and `Validate`, `IInboxWriter.PublishMessageAsync` and
+  `Validate`, `IInboxReader.ReadAllMessagesAsync` (now `IAsyncEnumerable<IQueuedMessage>`),
+  `IPoisonQueue.PublishFailedMessageAsync`, `OutboxMessage.Message` and `InboxMessage.Message` with their
+  constructors, and `ITransactionalOutboxWriter.AddToContext`. So do `AzureQueueInbox`'s protected
+  `Deserialize`, `CreateEnvelope` and `Serialize`. A custom queue implementation (e.g. one given to
+  `WithDurableInbox`) must change its signatures. Integration events are `IQueuedMessage`s, so code
+  passing events compiles unchanged; code reading `Message` or `ReadAllMessagesAsync` as an
+  `IIntegrationEvent` needs a cast. The stored format is unchanged: the kind follows from the type name.
+- A queue now reads back any `IQueuedMessage`: a stored type that is not one is unreadable, and
+  dead-lettered as before ("not a queued message" instead of "not an integration event"). The event bus
+  relays integration events only: an outbox message of another kind is moved to the outbox error queue
+  ("No route for queued messages of kind ..."). The inbox processor handles integration events only: a
+  message of another kind is moved to the poison queue ("No handler for queued messages of kind ...").
+  The SQL Server queues' `PublishMessageAsync` still throws `InvalidIntegrationEventException` for an
+  integration event they cannot store, and an `ArgumentException` for a message of another kind.
 
 ### Migrating from 0.9
 
@@ -76,6 +96,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Polochon never creates queues: create it, then move what `error-queue` holds to the poison queue of the
   module each message belongs to. To keep `error-queue` instead, set `PoisonQueueName = "error-queue"`:
   possible for one module only, since two modules can no longer share it.
+- **Custom queues.** An outbox, inbox or poison queue of your own (e.g. given to `WithDurableInbox`) takes
+  `IQueuedMessage` where it took `IIntegrationEvent`, and reads back any `IQueuedMessage` type; the event
+  id it read as `message.Id` is now `(message as INotification)?.Id`, since a queued message need not have one.
 
 ## [0.9.1] - 2026-12-05
 

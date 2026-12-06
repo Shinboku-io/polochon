@@ -6,7 +6,6 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 
 namespace Polochon.Messaging.SqlServer
@@ -43,7 +42,7 @@ namespace Polochon.Messaging.SqlServer
 
         public QueueMonitorCapabilities Capabilities => QueueMonitorCapabilities.All;
 
-        public MessageValidation Validate(IIntegrationEvent message)
+        public MessageValidation Validate(IQueuedMessage message)
         {
             ArgumentNullException.ThrowIfNull(message);
 
@@ -56,14 +55,14 @@ namespace Polochon.Messaging.SqlServer
             return JsonRoundTrip.Check(message, serializerOptions, options.IncludePayloadInValidationErrors);
         }
 
-        public async ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
+        public async ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(message);
 
             var validation = Validate(message);
             if (!validation.IsValid)
             {
-                throw new InvalidIntegrationEventException(message, validation);
+                throw InvalidQueuedMessage.For(message, validation, "inbox");
             }
 
             await using var scope = scopeFactory.CreateAsyncScope();
@@ -137,7 +136,7 @@ namespace Polochon.Messaging.SqlServer
             }
         }
 
-        public async IAsyncEnumerable<IIntegrationEvent> ReadAllMessagesAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+        public async IAsyncEnumerable<IQueuedMessage> ReadAllMessagesAsync([EnumeratorCancellation] CancellationToken cancellationToken)
         {
             await foreach (var received in ReceiveMessagesAsync(cancellationToken))
             {
@@ -332,12 +331,12 @@ namespace Polochon.Messaging.SqlServer
                 return null;
             }
 
-            IIntegrationEvent? message;
+            IQueuedMessage? message;
             Exception? readError = null;
             try
             {
                 var type = Type.GetType(row.MessageType, throwOnError: true)!;
-                message = JsonSerializer.Deserialize(row.Payload, type, serializerOptions) as IIntegrationEvent;
+                message = JsonSerializer.Deserialize(row.Payload, type, serializerOptions) as IQueuedMessage;
             }
             catch (Exception ex)
             {
@@ -347,7 +346,7 @@ namespace Polochon.Messaging.SqlServer
 
             if (message is null)
             {
-                var reason = readError ?? new InvalidOperationException($"Inbox message type '{row.MessageType}' is not an integration event.");
+                var reason = readError ?? new InvalidOperationException($"Inbox message type '{row.MessageType}' is not a queued message ({nameof(IQueuedMessage)}).");
                 logger.LogWarning(reason, "Inbox message {MessageId} ({MessageType}) cannot be read: moving it to the poison queue", row.MessageId, row.MessageType);
 
                 // Throws if the poison table cannot be written: the row stays, leased until its lease expires.
@@ -503,7 +502,7 @@ namespace Polochon.Messaging.SqlServer
             private readonly Guid messageId;
             private bool settled;
 
-            public Received(SqlServerInboxCore<TContext, TRecord, TPoison> inbox, long sequence, Guid leaseId, Guid messageId, IIntegrationEvent message, int attempt)
+            public Received(SqlServerInboxCore<TContext, TRecord, TPoison> inbox, long sequence, Guid leaseId, Guid messageId, IQueuedMessage message, int attempt)
                 : base(messageId.ToString(), message, attempt)
             {
                 this.inbox = inbox;

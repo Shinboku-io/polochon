@@ -219,6 +219,29 @@ namespace Polochon.Tests.Messaging
             Assert.Equal(["failing-destination"], Assert.Single(outbox.Retried).Remaining);
         }
 
+        /// <summary>
+        /// A queued message that is not an integration event has no route on the bus: it is moved
+        /// to the outbox's error queue with a reason naming its kind, never delivered nor dropped.
+        /// </summary>
+        [Fact(DisplayName = "RelayPendingMessagesAsync moves a queued message that is not an integration event to the outbox error queue")]
+        public async Task DeadLettersOtherKindOfMessage()
+        {
+            await using var provider = await StartAsync();
+            var (outbox, destination) = Modules(provider);
+            await outbox.PublishMessageAsync(new OtherKindOfMessage("no-route"), CancellationToken.None);
+
+            await provider.GetRequiredService<EventBus>().RelayPendingMessagesAsync();
+
+            Assert.Empty(outbox.Completed);
+            Assert.Empty(outbox.Retried);
+            var deadLettered = Assert.Single(outbox.DeadLettered);
+            Assert.IsType<OtherKindOfMessage>(deadLettered.Message.Message);
+            Assert.Empty(deadLettered.Remaining);
+            Assert.Contains("No route for queued messages of kind", deadLettered.Reason.Message, StringComparison.Ordinal);
+            Assert.Contains(typeof(OtherKindOfMessage).FullName!, deadLettered.Reason.Message, StringComparison.Ordinal);
+            Assert.Equal(new InboxDrainResult(0, 0), await destination.ProcessInboxAsync());
+        }
+
         /// <summary>Invalid bus options are refused.</summary>
         [Fact(DisplayName = "Invalid event bus options are rejected")]
         public void InvalidOptionsAreRejected()
@@ -271,6 +294,9 @@ namespace Polochon.Tests.Messaging
             services.AddSingleton<IntegrationEventToCommandHandlerTests.Recorder>();
         }
 
+        /// <summary>A queued message of another kind than an integration event.</summary>
+        private sealed record OtherKindOfMessage(string Payload) : IQueuedMessage;
+
         /// <summary>An outbox recording how each message read from it was settled.</summary>
         private sealed class ScriptedOutbox : IOutbox
         {
@@ -282,7 +308,7 @@ namespace Polochon.Tests.Messaging
 
             public List<(OutboxMessage Message, IReadOnlyCollection<string> Remaining, Exception Reason)> DeadLettered { get; } = [];
 
-            public ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
+            public ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken)
             {
                 pending.Enqueue(new OutboxMessage(Guid.NewGuid(), message, 1));
                 return ValueTask.CompletedTask;
@@ -297,7 +323,7 @@ namespace Polochon.Tests.Messaging
                 return ValueTask.CompletedTask;
             }
 
-            public MessageValidation Validate(IIntegrationEvent message) => MessageValidation.Valid;
+            public MessageValidation Validate(IQueuedMessage message) => MessageValidation.Valid;
 
             public async IAsyncEnumerable<OutboxMessage> ReadPendingMessagesAsync([EnumeratorCancellation] CancellationToken cancellationToken)
             {
@@ -327,19 +353,19 @@ namespace Polochon.Tests.Messaging
         {
             public const string Failure = "Inbox unavailable (test).";
 
-            public ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
+            public ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken)
                 => throw new InvalidOperationException(Failure);
 
-            public MessageValidation Validate(IIntegrationEvent message) => MessageValidation.Valid;
+            public MessageValidation Validate(IQueuedMessage message) => MessageValidation.Valid;
         }
 
         /// <summary>An inbox that cannot store any event (check 2); it must never be written to.</summary>
         private sealed class RejectingInboxWriter : IInboxWriter
         {
-            public ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
+            public ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken)
                 => throw new InvalidOperationException("A message invalid for this inbox was written to it.");
 
-            public MessageValidation Validate(IIntegrationEvent message)
+            public MessageValidation Validate(IQueuedMessage message)
                 => MessageValidation.Invalid("Older version of the event type.", ["$.Payload"]);
         }
 

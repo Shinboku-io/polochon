@@ -1,7 +1,6 @@
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 using Polochon.Abstractions.Telemetry;
 
@@ -10,7 +9,7 @@ namespace Polochon.Messaging
     /// <summary>
     /// In-memory implementation of <see cref="IOutbox"/>. <b>Not durable</b>: messages do not
     /// survive a process restart, and they are published only once the unit of work committed. It
-    /// keeps the event itself, so every event is valid for it.
+    /// keeps the message itself, so every message is valid for it.
     /// </summary>
     /// <remarks>
     /// A message given back (<see cref="RetryLaterAsync"/>) goes to the end of the queue, readable
@@ -21,7 +20,7 @@ namespace Polochon.Messaging
     /// </remarks>
     internal sealed class MemoryOutbox : IOutbox, IOutboxMonitor
     {
-        private readonly MemoryQueue<IIntegrationEvent> queue;
+        private readonly MemoryQueue<IQueuedMessage> queue;
         private readonly MemoryOutboxErrorQueue errorQueue;
         private readonly MemoryMessagingOptions options;
 
@@ -39,12 +38,12 @@ namespace Polochon.Messaging
         /// <inheritdoc/>
         public IOutboxErrorQueueMonitor ErrorQueue => errorQueue;
 
-        /// <summary>The error queue, with the events it holds.</summary>
+        /// <summary>The error queue, with the messages it holds.</summary>
         internal MemoryOutboxErrorQueue Errors => errorQueue;
 
         public QueueMonitorCapabilities Capabilities => QueueMonitorCapabilities.All;
 
-        public ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
+        public ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(message);
 
@@ -52,11 +51,11 @@ namespace Polochon.Messaging
             return ValueTask.CompletedTask;
         }
 
-        public MessageValidation Validate(IIntegrationEvent message)
+        public MessageValidation Validate(IQueuedMessage message)
         {
             ArgumentNullException.ThrowIfNull(message);
 
-            // The event itself is kept: nothing to serialize, nothing to lose.
+            // The message itself is kept: nothing to serialize, nothing to lose.
             return MessageValidation.Valid;
         }
 
@@ -169,7 +168,7 @@ namespace Polochon.Messaging
         /// <summary>A message read from this outbox, with the lease that settles it.</summary>
         private sealed class Pending : OutboxMessage
         {
-            public Pending(MemoryOutbox owner, MemoryQueue<IIntegrationEvent>.Entry entry, Guid leaseId)
+            public Pending(MemoryOutbox owner, MemoryQueue<IQueuedMessage>.Entry entry, Guid leaseId)
                 : base(Guid.Parse(entry.Id), entry.Item, entry.Attempt, entry.Destinations)
             {
                 Owner = owner;
@@ -179,7 +178,7 @@ namespace Polochon.Messaging
 
             public MemoryOutbox Owner { get; }
 
-            public MemoryQueue<IIntegrationEvent>.Entry Entry { get; }
+            public MemoryQueue<IQueuedMessage>.Entry Entry { get; }
 
             public Guid LeaseId { get; }
 

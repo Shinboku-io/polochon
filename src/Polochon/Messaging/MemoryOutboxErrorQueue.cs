@@ -1,12 +1,12 @@
 using System.Globalization;
 using Microsoft.Extensions.Logging;
-using Polochon.Abstractions.Domain;
+using Polochon.Abstractions.CQRS;
 using Polochon.Abstractions.Messaging;
 
 namespace Polochon.Messaging
 {
     /// <summary>
-    /// The error queue of a <see cref="MemoryOutbox"/>: the integration events it could not relay,
+    /// The error queue of a <see cref="MemoryOutbox"/>: the messages it could not relay,
     /// each with the modules it was still to be delivered to. <b>Not durable</b>, like its outbox:
     /// kept for the lifetime of the process, and logged as errors.
     /// </summary>
@@ -22,15 +22,15 @@ namespace Polochon.Messaging
 
         private readonly object gate = new();
         private readonly LinkedList<Failure> failures = new();
-        private readonly Action<IIntegrationEvent, IReadOnlyCollection<string>?> requeue;
+        private readonly Action<IQueuedMessage, IReadOnlyCollection<string>?> requeue;
         private readonly ILogger logger;
         private readonly TimeProvider time;
         private long lastSequence;
 
-        /// <param name="requeue">Puts an event back into the outbox, for the given destinations (all of them when <c>null</c>).</param>
+        /// <param name="requeue">Puts a message back into the outbox, for the given destinations (all of them when <c>null</c>).</param>
         /// <param name="logger">Logs every message added.</param>
         /// <param name="time">The clock dating failures.</param>
-        public MemoryOutboxErrorQueue(Action<IIntegrationEvent, IReadOnlyCollection<string>?> requeue, ILogger logger, TimeProvider time)
+        public MemoryOutboxErrorQueue(Action<IQueuedMessage, IReadOnlyCollection<string>?> requeue, ILogger logger, TimeProvider time)
         {
             this.requeue = requeue;
             this.logger = logger;
@@ -39,8 +39,8 @@ namespace Polochon.Messaging
 
         public QueueMonitorCapabilities Capabilities => QueueMonitorCapabilities.All;
 
-        /// <summary>The integration events recorded and kept, oldest first, with their remaining destinations.</summary>
-        public IReadOnlyCollection<(IIntegrationEvent Message, IReadOnlyCollection<string>? Destinations, Exception Exception)> Failures
+        /// <summary>The messages recorded and kept, oldest first, with their remaining destinations.</summary>
+        public IReadOnlyCollection<(IQueuedMessage Message, IReadOnlyCollection<string>? Destinations, Exception Exception)> Failures
         {
             get
             {
@@ -51,8 +51,8 @@ namespace Polochon.Messaging
             }
         }
 
-        /// <summary>Records an event the outbox could not relay.</summary>
-        public void Add(IIntegrationEvent message, IReadOnlyCollection<string>? destinations, int attempt, Exception exception)
+        /// <summary>Records a message the outbox could not relay.</summary>
+        public void Add(IQueuedMessage message, IReadOnlyCollection<string>? destinations, int attempt, Exception exception)
         {
             lock (gate)
             {
@@ -64,7 +64,7 @@ namespace Polochon.Messaging
                 }
             }
 
-            logger.LogError(exception, "Outbox message {MessageType} ({MessageId}) moved to the outbox error queue, still owed to {Destinations}", message.GetType(), message.Id, (object?)destinations ?? "every module handling it");
+            logger.LogError(exception, "Outbox message {MessageType} ({MessageId}) moved to the outbox error queue, still owed to {Destinations}", message.GetType(), (message as INotification)?.Id, (object?)destinations ?? "every module handling it");
         }
 
         public ValueTask<long> CountAsync(CancellationToken cancellationToken)
@@ -145,11 +145,11 @@ namespace Polochon.Messaging
             }
         }
 
-        private sealed class Failure(IIntegrationEvent message, IReadOnlyCollection<string>? destinations, int attempt, Exception exception, DateTimeOffset failedAt)
+        private sealed class Failure(IQueuedMessage message, IReadOnlyCollection<string>? destinations, int attempt, Exception exception, DateTimeOffset failedAt)
         {
             public string Id { get; } = Guid.CreateVersion7().ToString();
 
-            public IIntegrationEvent Message { get; } = message;
+            public IQueuedMessage Message { get; } = message;
 
             public IReadOnlyCollection<string>? Destinations { get; } = destinations;
 

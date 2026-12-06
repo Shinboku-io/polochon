@@ -436,13 +436,13 @@ namespace Polochon.Tests.Messaging
                 return inner.ReceiveMessagesAsync(cancellationToken);
             }
 
-            public IAsyncEnumerable<Abstractions.Domain.IIntegrationEvent> ReadAllMessagesAsync(CancellationToken cancellationToken)
+            public IAsyncEnumerable<IQueuedMessage> ReadAllMessagesAsync(CancellationToken cancellationToken)
                 => inner.ReadAllMessagesAsync(cancellationToken);
 
-            public ValueTask PublishMessageAsync(Abstractions.Domain.IIntegrationEvent message, CancellationToken cancellationToken)
+            public ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken)
                 => inner.PublishMessageAsync(message, cancellationToken);
 
-            public MessageValidation Validate(Abstractions.Domain.IIntegrationEvent message) => inner.Validate(message);
+            public MessageValidation Validate(IQueuedMessage message) => inner.Validate(message);
         }
 
         /// <summary><see cref="FakeModule"/> with a <see cref="CountingInbox"/> in place of its default inbox.</summary>

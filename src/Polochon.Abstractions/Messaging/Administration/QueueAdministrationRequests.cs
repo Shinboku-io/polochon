@@ -5,16 +5,16 @@ namespace Polochon.Abstractions.Messaging.Administration
     /// <summary>One of a module's queues.</summary>
     public enum ModuleQueue
     {
-        /// <summary>The integration events the module published, waiting to be relayed.</summary>
+        /// <summary>The messages the module published (its integration events), waiting to be relayed.</summary>
         Outbox,
 
-        /// <summary>The outbox's error queue: the integration events the outbox could not relay (unreadable, abandoned by an operator, or past the delivery attempts).</summary>
+        /// <summary>The outbox's error queue: the messages the outbox could not relay (unreadable, abandoned by an operator, or past the delivery attempts).</summary>
         OutboxErrors,
 
-        /// <summary>The integration events delivered to the module, waiting to be handled.</summary>
+        /// <summary>The messages delivered to the module (integration events from other modules), waiting to be handled.</summary>
         Inbox,
 
-        /// <summary>The inbox's poison queue: the integration events the module could not handle (invalid, or abandoned by an operator).</summary>
+        /// <summary>The inbox's poison queue: the messages the module could not handle (invalid, or abandoned by an operator).</summary>
         PoisonQueue,
     }
 

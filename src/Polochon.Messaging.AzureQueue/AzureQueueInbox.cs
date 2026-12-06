@@ -2,7 +2,6 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Azure.Storage.Queues.Models;
 using Microsoft.Extensions.Logging;
-using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 using Polochon.Messaging.AzureQueue.Proxy;
 
@@ -25,7 +24,7 @@ namespace Polochon.Messaging.AzureQueue
     /// A message whose type this process does not know (e.g. sent by a newer version of another
     /// module during a rolling deployment) is left in the queue, with a warning, until a process
     /// that knows the type receives it. Only a message that cannot be read (invalid envelope or
-    /// JSON, a type that is not an integration event) is dead-lettered as unreadable.
+    /// JSON, a type that is not an <see cref="IQueuedMessage"/>) is dead-lettered as unreadable.
     /// </para>
     /// <para>
     /// Its monitor is limited by what Azure Storage Queues offer (<see cref="QueueMonitorCapabilities.None"/>):
@@ -81,13 +80,13 @@ namespace Polochon.Messaging.AzureQueue
             => queueClientProxy.GetProxy(options.QueueEndpoint, inboxQueueName);
 
         /// <summary>
-        /// Deserializes a raw queue message into the integration event it carries, or <c>null</c>
-        /// if its envelope is malformed or its message type is unknown. May also throw when the
+        /// Deserializes a raw queue message into the message it carries, or <c>null</c>
+        /// if its envelope is malformed, or its message type is unknown or not an <see cref="IQueuedMessage"/>. May also throw when the
         /// payload cannot be deserialized.
         /// </summary>
         /// <param name="message">The raw queue message to deserialize.</param>
-        /// <returns>The deserialized integration event, or <c>null</c> if it could not be recognized.</returns>
-        protected virtual IIntegrationEvent? Deserialize(QueueMessage message)
+        /// <returns>The deserialized message, or <c>null</c> if it could not be recognized.</returns>
+        protected virtual IQueuedMessage? Deserialize(QueueMessage message)
         {
             var envelope = JsonSerializer.Deserialize<MessageEnvelope>(message.Body.ToString(), internalJsonOptions);
             if (envelope == null)
@@ -96,13 +95,13 @@ namespace Polochon.Messaging.AzureQueue
             }
 
             var type = Type.GetType(envelope.MessageType);
-            return type == null ? default : JsonSerializer.Deserialize(envelope.Payload, type, internalJsonOptions) as IIntegrationEvent;
+            return type == null ? default : JsonSerializer.Deserialize(envelope.Payload, type, internalJsonOptions) as IQueuedMessage;
         }
 
         /// <summary>Builds the wire envelope (type + payload) for <paramref name="message"/>.</summary>
-        /// <param name="message">The integration event to envelope.</param>
+        /// <param name="message">The message to envelope.</param>
         /// <returns>The envelope, ready to serialize.</returns>
-        protected virtual MessageEnvelope CreateEnvelope(IIntegrationEvent message)
+        protected virtual MessageEnvelope CreateEnvelope(IQueuedMessage message)
         {
             var messageType = message.GetType();
             return new MessageEnvelope
@@ -113,13 +112,13 @@ namespace Polochon.Messaging.AzureQueue
         }
 
         /// <summary>Serializes <paramref name="message"/> to its wire representation.</summary>
-        /// <param name="message">The integration event to serialize.</param>
+        /// <param name="message">The message to serialize.</param>
         /// <returns>The serialized envelope.</returns>
-        protected virtual string Serialize(IIntegrationEvent message)
+        protected virtual string Serialize(IQueuedMessage message)
             => JsonSerializer.Serialize(CreateEnvelope(message), internalJsonOptions);
 
         /// <inheritdoc/>
-        public async ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
+        public async ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken)
         {
             var queueClient = GetClientProxy();
             var messageText = Serialize(message);
@@ -128,10 +127,10 @@ namespace Polochon.Messaging.AzureQueue
 
         /// <inheritdoc/>
         /// <remarks>
-        /// Valid when the event comes back unchanged after a round trip through this inbox's own
+        /// Valid when the message comes back unchanged after a round trip through this inbox's own
         /// JSON settings (kebab-case property names), which may differ from the sender's outbox.
         /// </remarks>
-        public MessageValidation Validate(IIntegrationEvent message)
+        public MessageValidation Validate(IQueuedMessage message)
         {
             ArgumentNullException.ThrowIfNull(message);
 
@@ -207,7 +206,7 @@ namespace Polochon.Messaging.AzureQueue
         /// loop stops before - e.g. its body throws - so it is received again later.
         /// </remarks>
         /// <exception cref="Exception">The inbox queue could not be read, or the poison queue could not be written to.</exception>
-        public async IAsyncEnumerable<IIntegrationEvent> ReadAllMessagesAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+        public async IAsyncEnumerable<IQueuedMessage> ReadAllMessagesAsync([EnumeratorCancellation] CancellationToken cancellationToken)
         {
             await foreach (var received in ReceiveMessagesAsync(cancellationToken))
             {
@@ -319,10 +318,10 @@ namespace Polochon.Messaging.AzureQueue
         }
 
         /// <summary>
-        /// Reads a raw queue message: the integration event it carries, or <c>null</c> with the
+        /// Reads a raw queue message: the message it carries, or <c>null</c> with the
         /// reason when it cannot be read; and its envelope, when that much could be read.
         /// </summary>
-        private (IIntegrationEvent? Message, MessageEnvelope? Envelope, Exception? Error) Read(QueueMessage raw)
+        private (IQueuedMessage? Message, MessageEnvelope? Envelope, Exception? Error) Read(QueueMessage raw)
         {
             // Deserialize below reports a malformed envelope, unless it is overridden for another wire format.
             var envelope = TryReadEnvelope(raw.Body.ToString());
@@ -331,7 +330,7 @@ namespace Polochon.Messaging.AzureQueue
             {
                 var message = Deserialize(raw);
                 return message is null
-                    ? (null, envelope, new InvalidOperationException($"Inbox message '{raw.MessageId}' has an unrecognized or invalid envelope, or does not carry an integration event."))
+                    ? (null, envelope, new InvalidOperationException($"Inbox message '{raw.MessageId}' has an unrecognized or invalid envelope, or does not carry a queued message."))
                     : (message, envelope, null);
             }
             catch (Exception ex)
@@ -367,7 +366,7 @@ namespace Polochon.Messaging.AzureQueue
             private Task renewing = Task.CompletedTask;
             private bool settled;
 
-            public Received(AzureQueueInbox inbox, IQueueClientProxy queue, QueueMessage raw, IIntegrationEvent message)
+            public Received(AzureQueueInbox inbox, IQueueClientProxy queue, QueueMessage raw, IQueuedMessage message)
                 : base(raw.MessageId, message, (int)Math.Clamp(raw.DequeueCount, 1, int.MaxValue))
             {
                 this.inbox = inbox;

@@ -145,7 +145,7 @@ namespace Polochon.Messaging.SqlServer.Tests
             Assert.Empty(await fixture.ReadPoisonRowsAsync());
         }
 
-        /// <summary>A row that cannot be read - invalid JSON, or not an integration event - goes to the poison table as found.</summary>
+        /// <summary>A row that cannot be read - invalid JSON, or not a queued message - goes to the poison table as found.</summary>
         [Fact(DisplayName = "An unreadable row goes to the poison table as found")]
         public async Task UnreadableRowGoesToThePoisonTable()
         {
@@ -163,7 +163,7 @@ namespace Polochon.Messaging.SqlServer.Tests
             Assert.Equal((EventType, "not json"), (poison[0].MessageType, poison[0].Content));
             Assert.Contains("JsonException", poison[0].Error, StringComparison.Ordinal);
             Assert.Equal("\"just a string\"", poison[1].Content);
-            Assert.Contains("not an integration event", poison[1].Error, StringComparison.Ordinal);
+            Assert.Contains("not a queued message", poison[1].Error, StringComparison.Ordinal);
         }
 
         /// <summary>Two receivers at once never get the same message, and together get them all.</summary>
@@ -295,6 +295,44 @@ namespace Polochon.Messaging.SqlServer.Tests
             Assert.Empty(await fixture.ReadInboxRowsAsync());
         }
 
+        /// <summary>
+        /// A queued message that is not an integration event is stored and read back like one: the
+        /// inbox carries any <see cref="IQueuedMessage"/>.
+        /// </summary>
+        [Fact(DisplayName = "The inbox stores and reads back a queued message that is not an integration event")]
+        public async Task OtherKindOfMessageRoundTrips()
+        {
+            var inbox = fixture.CreateInbox();
+            await inbox.PublishMessageAsync(new OtherKindOfMessage("internal"), CancellationToken.None);
+
+            var read = new List<IQueuedMessage>();
+            await foreach (var message in inbox.ReadAllMessagesAsync(CancellationToken.None))
+            {
+                read.Add(message);
+            }
+
+            Assert.Equal("internal", Assert.IsType<OtherKindOfMessage>(Assert.Single(read)).Payload);
+            Assert.Empty(await fixture.ReadInboxRowsAsync());
+            Assert.Empty(await fixture.ReadPoisonRowsAsync());
+        }
+
+        /// <summary>
+        /// A queued message of another kind that does not round-trip is rejected with an
+        /// <see cref="ArgumentException"/> (an <see cref="InvalidIntegrationEventException"/> is for
+        /// integration events), storing nothing.
+        /// </summary>
+        [Fact(DisplayName = "A queued message of another kind that does not round-trip is rejected by the inbox")]
+        public async Task OtherKindOfMessageThatDoesNotRoundTripIsRejected()
+        {
+            var inbox = fixture.CreateInbox();
+
+            var exception = await Assert.ThrowsAsync<ArgumentException>(() => inbox.PublishMessageAsync(LossyMessage.With("secret"), CancellationToken.None).AsTask());
+
+            Assert.Contains(typeof(LossyMessage).FullName!, exception.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("secret", exception.Message, StringComparison.Ordinal);
+            Assert.Empty(await fixture.ReadInboxRowsAsync());
+        }
+
         /// <summary>The monitor counts, pages in order and gives the inbox's key figures.</summary>
         [Fact(DisplayName = "The inbox monitor counts, pages and gives statistics")]
         public async Task MonitorCountsPagesAndGivesStatistics()
@@ -401,6 +439,22 @@ namespace Polochon.Messaging.SqlServer.Tests
             Assert.Equal(RequeueResult.Requeued, result);
             Assert.Equal(0, await poison.CountAsync(CancellationToken.None));
             Assert.Equal([("requeued", 1)], received);
+        }
+
+        /// <summary>A queued message of another kind than an integration event.</summary>
+        /// <param name="Payload">Its content.</param>
+        public sealed record OtherKindOfMessage(string Payload) : IQueuedMessage;
+
+        /// <summary>A queued message of another kind whose <see cref="Secret"/> has a private setter: written to JSON, but not read back.</summary>
+        public sealed class LossyMessage : IQueuedMessage
+        {
+            /// <summary>A value the serializer writes but cannot set back.</summary>
+            public string? Secret { get; private set; }
+
+            /// <summary>Creates the message with <paramref name="secret"/>.</summary>
+            /// <param name="secret">The value lost on the way back.</param>
+            /// <returns>The message.</returns>
+            public static LossyMessage With(string secret) => new() { Secret = secret };
         }
 
         private static async Task<List<(string Payload, int Attempt)>> ReceiveAllAsync(IInboxReader inbox)

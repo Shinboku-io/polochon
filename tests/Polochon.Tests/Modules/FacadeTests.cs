@@ -181,9 +181,9 @@ namespace Polochon.Tests.Modules
         {
             public bool Fails { get; init; }
 
-            public List<IIntegrationEvent> Received { get; } = [];
+            public List<IQueuedMessage> Received { get; } = [];
 
-            public ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
+            public ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken)
             {
                 if (Fails)
                 {
@@ -194,7 +194,7 @@ namespace Polochon.Tests.Modules
                 return ValueTask.CompletedTask;
             }
 
-            public MessageValidation Validate(IIntegrationEvent message) => MessageValidation.Valid;
+            public MessageValidation Validate(IQueuedMessage message) => MessageValidation.Valid;
 
             public async IAsyncEnumerable<InboxMessage> ReceiveMessagesAsync([EnumeratorCancellation] CancellationToken cancellationToken)
             {
@@ -202,7 +202,7 @@ namespace Polochon.Tests.Modules
                 yield break;
             }
 
-            public async IAsyncEnumerable<IIntegrationEvent> ReadAllMessagesAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+            public async IAsyncEnumerable<IQueuedMessage> ReadAllMessagesAsync([EnumeratorCancellation] CancellationToken cancellationToken)
             {
                 await Task.CompletedTask;
                 yield break;
@@ -218,13 +218,13 @@ namespace Polochon.Tests.Modules
 
             public QueueMonitorCapabilities Capabilities => QueueMonitorCapabilities.None;
 
-            public ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken) => inner.PublishMessageAsync(message, cancellationToken);
+            public ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken) => inner.PublishMessageAsync(message, cancellationToken);
 
-            public MessageValidation Validate(IIntegrationEvent message) => inner.Validate(message);
+            public MessageValidation Validate(IQueuedMessage message) => inner.Validate(message);
 
             public IAsyncEnumerable<InboxMessage> ReceiveMessagesAsync(CancellationToken cancellationToken) => inner.ReceiveMessagesAsync(cancellationToken);
 
-            public IAsyncEnumerable<IIntegrationEvent> ReadAllMessagesAsync(CancellationToken cancellationToken) => inner.ReadAllMessagesAsync(cancellationToken);
+            public IAsyncEnumerable<IQueuedMessage> ReadAllMessagesAsync(CancellationToken cancellationToken) => inner.ReadAllMessagesAsync(cancellationToken);
 
             public ValueTask<long> CountAsync(CancellationToken cancellationToken) => ValueTask.FromResult(Count);
 

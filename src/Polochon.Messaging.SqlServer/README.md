@@ -77,7 +77,7 @@ The retry delays themselves (5 minutes when a module's inbox cannot store the ev
 
 ## Events must survive a JSON round trip
 
-Events are stored as JSON and read back when relayed. So `Validate` serializes each event, reads it back and serializes it again: if the two JSONs differ, or reading back fails, the event is invalid. The unit of work then throws an `InvalidIntegrationEventException` before saving anything, and `PublishMessageAsync` throws it before storing.
+Events are stored as JSON and read back when relayed. So `Validate` serializes each event, reads it back and serializes it again: if the two JSONs differ, or reading back fails, the event is invalid. The unit of work then throws an `InvalidIntegrationEventException` before saving anything, and `PublishMessageAsync` throws it before storing (an `ArgumentException` for a queued message that is not an integration event).
 
 The error names the event type and the JSON paths that change (e.g. `$.Items[0].Price`), never their values, so personal data does not end up in logs. To debug, `exception.IntegrationEvent` holds the event itself, and `IncludePayloadInValidationErrors` adds the full JSON. Usual causes:
 

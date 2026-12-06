@@ -1,5 +1,4 @@
 using System.Runtime.CompilerServices;
-using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 using Polochon.Abstractions.Telemetry;
 
@@ -7,7 +6,7 @@ namespace Polochon.Messaging
 {
     /// <summary>
     /// In-memory implementation of <see cref="IInbox"/>. <b>Not durable</b>: messages do not
-    /// survive a process restart. It keeps the event itself, so every event is valid for it.
+    /// survive a process restart. It keeps the message itself, so every message is valid for it.
     /// </summary>
     /// <remarks>
     /// A message whose handling failed (<see cref="InboxMessage.RetryLaterAsync"/>) goes to the end
@@ -18,7 +17,7 @@ namespace Polochon.Messaging
     /// </remarks>
     internal sealed class MemoryInbox : IInbox, IInboxMonitor
     {
-        private readonly MemoryQueue<IIntegrationEvent> queue;
+        private readonly MemoryQueue<IQueuedMessage> queue;
         private readonly IPoisonQueue errorQueue;
         private readonly MemoryMessagingOptions options;
 
@@ -35,7 +34,7 @@ namespace Polochon.Messaging
 
         public QueueMonitorCapabilities Capabilities => QueueMonitorCapabilities.All;
 
-        public ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
+        public ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(message);
 
@@ -43,11 +42,11 @@ namespace Polochon.Messaging
             return ValueTask.CompletedTask;
         }
 
-        public MessageValidation Validate(IIntegrationEvent message)
+        public MessageValidation Validate(IQueuedMessage message)
         {
             ArgumentNullException.ThrowIfNull(message);
 
-            // The event itself is kept: nothing to serialize, nothing to lose.
+            // The message itself is kept: nothing to serialize, nothing to lose.
             return MessageValidation.Valid;
         }
 
@@ -76,7 +75,7 @@ namespace Polochon.Messaging
             await Task.CompletedTask;
         }
 
-        public async IAsyncEnumerable<IIntegrationEvent> ReadAllMessagesAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+        public async IAsyncEnumerable<IQueuedMessage> ReadAllMessagesAsync([EnumeratorCancellation] CancellationToken cancellationToken)
         {
             await foreach (var received in ReceiveMessagesAsync(cancellationToken))
             {
@@ -113,11 +112,11 @@ namespace Polochon.Messaging
         private sealed class Received : InboxMessage
         {
             private readonly MemoryInbox inbox;
-            private readonly MemoryQueue<IIntegrationEvent>.Entry entry;
+            private readonly MemoryQueue<IQueuedMessage>.Entry entry;
             private readonly Guid leaseId;
             private bool settled;
 
-            public Received(MemoryInbox inbox, MemoryQueue<IIntegrationEvent>.Entry entry, Guid leaseId)
+            public Received(MemoryInbox inbox, MemoryQueue<IQueuedMessage>.Entry entry, Guid leaseId)
                 : base(entry.Id, entry.Item, entry.Attempt)
             {
                 this.inbox = inbox;

@@ -2,6 +2,7 @@ using System.Security.Claims;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Polochon.Abstractions.CQRS;
+using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 using Polochon.Abstractions.Security;
 using Polochon.Modules;
@@ -19,7 +20,7 @@ namespace Polochon.Messaging
     /// A message leaves the inbox only once its outcome is written:
     /// <list type="bullet">
     ///   <item>handled: completed (removed);</item>
-    ///   <item>invalid (see <see cref="PoisonMessageException.IsPoison"/>): moved to the poison queue, then removed - if the poison queue fails, it stays and the drain stops;</item>
+    ///   <item>invalid (see <see cref="PoisonMessageException.IsPoison"/>), or not an integration event (no handler for its kind of <see cref="IQueuedMessage"/>): moved to the poison queue, then removed - if the poison queue fails, it stays and the drain stops;</item>
     ///   <item>any other failure: the message is valid, so the failure is the process's. It is given back (<see cref="InboxMessage.RetryLaterAsync"/>: left in the inbox, readable again after the inbox's retry delay), and the drain goes on with the next message so one failing message does not hold the others back - unless <c>maxConsecutiveFailures</c> messages in a row failed, which points to a shared dependency being down: the drain then stops.</item>
     /// </list>
     /// The result reports the first failure in <see cref="InboxDrainResult.Error"/>, so the caller
@@ -50,7 +51,7 @@ namespace Polochon.Messaging
                 {
                     processed++;
                     var message = received.Message;
-                    logger.LogDebug("Processing inbox message {MessageType} ({MessageId}) for module {Module}", message.GetType(), message.Id, module.Name);
+                    logger.LogDebug("Processing inbox message {MessageType} ({MessageId}) for module {Module}", message.GetType(), (message as INotification)?.Id, module.Name);
 
                     var failure = await HandleAsync(module, systemPrincipal, received);
 
@@ -68,7 +69,7 @@ namespace Polochon.Messaging
                     {
                         // The process works; the message is wrong.
                         consecutiveFailures = 0;
-                        logger.LogWarning(failure, "Inbox message {MessageType} ({MessageId}) of module {Module} is invalid: moving it to the poison queue", message.GetType(), message.Id, module.Name);
+                        logger.LogWarning(failure, "Inbox message {MessageType} ({MessageId}) of module {Module} is invalid: moving it to the poison queue", message.GetType(), (message as INotification)?.Id, module.Name);
                         await received.DeadLetterAsync(failure, CancellationToken.None);
                         deadLettered++;
                         continue;
@@ -78,7 +79,7 @@ namespace Polochon.Messaging
                         failure,
                         "Handling inbox message {MessageType} ({MessageId}) failed on attempt {Attempt} for module {Module}: it stays in the inbox to be retried",
                         message.GetType(),
-                        message.Id,
+                        (message as INotification)?.Id,
                         received.Attempt,
                         module.Name);
 
@@ -106,9 +107,19 @@ namespace Polochon.Messaging
             return new InboxDrainResult(processed, failed) { DeadLettered = deadLettered, Error = firstFailure };
         }
 
-        /// <summary>Handles one message in a DI scope of its own, returning what it threw, if anything.</summary>
+        /// <summary>
+        /// Handles one message in a DI scope of its own, returning what it threw, if anything. A
+        /// message that is not an integration event has no handler here: it is reported as poison,
+        /// so it is moved to the poison queue rather than retried forever or dropped.
+        /// </summary>
         private static async Task<Exception?> HandleAsync(ModuleBase module, ClaimsPrincipal systemPrincipal, InboxMessage received)
         {
+            if (received.Message is not IIntegrationEvent integrationEvent)
+            {
+                return new PoisonMessageException(
+                    $"No handler for queued messages of kind '{received.Message.GetType().FullName}': the inbox processor only handles integration events ({nameof(IIntegrationEvent)}).");
+            }
+
             // A fresh DI scope per message: handlers (and whatever they depend on transitively,
             // e.g. a unit of work) are meant to live for one unit of work, not for the whole drain.
             using var scope = module.ServiceProvider.CreateScope();
@@ -118,7 +129,7 @@ namespace Polochon.Messaging
             try
             {
                 // Not the caller's token: let an in-flight message finish even while shutting down.
-                await publisher.PublishAsync(received.Message, CancellationToken.None);
+                await publisher.PublishAsync(integrationEvent, CancellationToken.None);
                 return null;
             }
             catch (Exception ex)
@@ -136,7 +147,7 @@ namespace Polochon.Messaging
             catch (Exception ex)
             {
                 // A durable inbox makes the message readable again on its own; only log.
-                logger.LogWarning(ex, "Could not give inbox message {MessageId} of module {Module} back", received.Message.Id, module.Name);
+                logger.LogWarning(ex, "Could not give inbox message {MessageId} of module {Module} back", (received.Message as INotification)?.Id, module.Name);
             }
         }
     }

@@ -1,6 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 using Polochon.Abstractions.Modules;
 using Polochon.Messaging;
@@ -210,26 +209,26 @@ namespace Polochon.Tests.Modules
         /// <summary>Stands for a durable inbox: never read in these tests.</summary>
         private sealed class DurableInbox : IInbox
         {
-            public ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
+            public ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken)
                 => throw new NotSupportedException();
 
-            public MessageValidation Validate(IIntegrationEvent message)
+            public MessageValidation Validate(IQueuedMessage message)
                 => throw new NotSupportedException();
 
             public IAsyncEnumerable<InboxMessage> ReceiveMessagesAsync(CancellationToken cancellationToken)
                 => throw new NotSupportedException();
 
-            public IAsyncEnumerable<IIntegrationEvent> ReadAllMessagesAsync(CancellationToken cancellationToken)
+            public IAsyncEnumerable<IQueuedMessage> ReadAllMessagesAsync(CancellationToken cancellationToken)
                 => throw new NotSupportedException();
         }
 
         /// <summary>Stands for a durable outbox: never read or written in these tests.</summary>
         private sealed class DurableOutbox : IOutbox
         {
-            public ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
+            public ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken)
                 => throw new NotSupportedException();
 
-            public MessageValidation Validate(IIntegrationEvent message)
+            public MessageValidation Validate(IQueuedMessage message)
                 => throw new NotSupportedException();
 
             public IAsyncEnumerable<OutboxMessage> ReadPendingMessagesAsync(CancellationToken cancellationToken)

@@ -17,7 +17,7 @@ dotnet add package Polochon.Abstractions
 | `Polochon.Abstractions.Domain` | `Entity<TIdentifier>`, `ValueObject`, `IDomainEvent`, `IIntegrationEvent`, `IRaiseEventOnDelete` |
 | `Polochon.Abstractions.Persistence` | `IUnitOfWork`, `IReadOnlyRepository<,>`, `IMutableRepository<,>`, specifications |
 | `Polochon.Abstractions.Modules` | `IModularModule`, the builders of `AddPolochon(p => ...)`: `IModuleInboxChoice` and `IDurableModuleDeclaration` (`p.Declare<T>`), `IHostedModuleBuilder` (`p.Host<T>`), `IModuleBuilder<TSelf>` |
-| `Polochon.Abstractions.Messaging` | Outbox, inbox and poison queue contracts, their monitors (`IOutboxMonitor`, `IOutboxErrorQueueMonitor`, `IInboxMonitor`, `IPoisonQueueMonitor`), `IntegrationEventToCommandHandler<,>` |
+| `Polochon.Abstractions.Messaging` | Outbox, inbox and poison queue contracts, `IQueuedMessage` (what they carry), their monitors (`IOutboxMonitor`, `IOutboxErrorQueueMonitor`, `IInboxMonitor`, `IPoisonQueueMonitor`), `IntegrationEventToCommandHandler<,>` |
 | `Polochon.Abstractions.Messaging.Administration` | The queue administration queries and commands, `IQueueAdministrationPolicy`, `QueueAdministrationCodes` |
 | `Polochon.Abstractions.Security` | `IUserIdentityProvider` |
 | `Polochon.Abstractions.Telemetry` | `IModuleTelemetry` |

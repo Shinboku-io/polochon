@@ -146,7 +146,7 @@ namespace Polochon.Abstractions.Messaging
 
     /// <summary>
     /// Operator access to an outbox's error queue (see <see cref="IOutboxMonitor.ErrorQueue"/>):
-    /// the integration events the outbox could not relay, each with the modules it was still to
+    /// the messages the outbox could not relay, each with the modules it was still to
     /// be delivered to (<see cref="MonitoredMessage.Destinations"/>).
     /// </summary>
     public interface IOutboxErrorQueueMonitor : IDeadLetterQueueMonitor
@@ -164,13 +164,13 @@ namespace Polochon.Abstractions.Messaging
     }
 
     /// <summary>
-    /// Operator access to an inbox's poison queue (see <see cref="IPoisonQueue"/>): the integration
-    /// events the module could not handle.
+    /// Operator access to an inbox's poison queue (see <see cref="IPoisonQueue"/>): the messages
+    /// the module could not handle.
     /// </summary>
     public interface IPoisonQueueMonitor : IDeadLetterQueueMonitor
     {
         /// <summary>
-        /// Delivers a message of the poison queue again: rebuilds the integration event it holds,
+        /// Delivers a message of the poison queue again: rebuilds the <see cref="IQueuedMessage"/> it holds,
         /// writes it to <paramref name="inbox"/>, then deletes it from the poison queue. The message
         /// stays in the poison queue when it cannot be rebuilt, the inbox rejects it, or writing it
         /// fails.
@@ -181,7 +181,7 @@ namespace Polochon.Abstractions.Messaging
         /// default implementation throws <see cref="NotSupportedException"/>.
         /// </remarks>
         /// <param name="messageId">The message's <see cref="MonitoredMessage.Id"/>.</param>
-        /// <param name="inbox">The inbox to write the event to: the module's own.</param>
+        /// <param name="inbox">The inbox to write the message to: the module's own.</param>
         /// <param name="cancellationToken">The cancellation token.</param>
         /// <returns>Whether the message was requeued, and why not.</returns>
         /// <exception cref="NotSupportedException">This poison queue cannot requeue its messages.</exception>
@@ -242,10 +242,10 @@ namespace Polochon.Abstractions.Messaging
         /// <summary>No message has this id in the dead-letter queue (any more).</summary>
         NotFound,
 
-        /// <summary>The message cannot be rebuilt as an integration event (unknown type, unreadable content); it stays.</summary>
+        /// <summary>The message cannot be rebuilt as an <see cref="IQueuedMessage"/> (unknown type, unreadable content); it stays.</summary>
         Unreadable,
 
-        /// <summary>The inbox cannot store the event (see <see cref="IInboxWriter.Validate"/>); it stays.</summary>
+        /// <summary>The inbox cannot store the message (see <see cref="IInboxWriter.Validate"/>); it stays.</summary>
         RejectedByInbox,
     }
 

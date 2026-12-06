@@ -130,7 +130,7 @@ namespace Polochon.Messaging.SqlServer.Tests
         /// <summary>Stands for the source's durable poison queue: never written here.</summary>
         private sealed class StandInPoisonQueue : IPoisonQueue
         {
-            public ValueTask PublishFailedMessageAsync(IIntegrationEvent message, Exception exception, CancellationToken cancellationToken)
+            public ValueTask PublishFailedMessageAsync(IQueuedMessage message, Exception exception, CancellationToken cancellationToken)
                 => ValueTask.CompletedTask;
 
             public ValueTask PublishUnreadableMessageAsync(UnreadableMessage message, Exception exception, CancellationToken cancellationToken)
@@ -140,9 +140,9 @@ namespace Polochon.Messaging.SqlServer.Tests
         /// <summary>Stands for the source's durable inbox: nothing is delivered to it here.</summary>
         private sealed class EmptyInbox : IInbox
         {
-            public ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+            public ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken) => ValueTask.CompletedTask;
 
-            public MessageValidation Validate(IIntegrationEvent message) => MessageValidation.Valid;
+            public MessageValidation Validate(IQueuedMessage message) => MessageValidation.Valid;
 
             public async IAsyncEnumerable<InboxMessage> ReceiveMessagesAsync([EnumeratorCancellation] CancellationToken cancellationToken)
             {
@@ -150,7 +150,7 @@ namespace Polochon.Messaging.SqlServer.Tests
                 yield break;
             }
 
-            public async IAsyncEnumerable<IIntegrationEvent> ReadAllMessagesAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+            public async IAsyncEnumerable<IQueuedMessage> ReadAllMessagesAsync([EnumeratorCancellation] CancellationToken cancellationToken)
             {
                 await Task.CompletedTask;
                 yield break;

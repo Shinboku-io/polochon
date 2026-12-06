@@ -1,4 +1,3 @@
-using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 
 namespace Polochon.Messaging
@@ -20,7 +19,7 @@ namespace Polochon.Messaging
             this.signal = signal;
         }
 
-        public async ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
+        public async ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken)
         {
             await inner.PublishMessageAsync(message, cancellationToken);
 
@@ -29,6 +28,6 @@ namespace Polochon.Messaging
             signal.Notify();
         }
 
-        public MessageValidation Validate(IIntegrationEvent message) => inner.Validate(message);
+        public MessageValidation Validate(IQueuedMessage message) => inner.Validate(message);
     }
 }

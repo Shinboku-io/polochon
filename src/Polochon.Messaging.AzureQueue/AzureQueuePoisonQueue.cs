@@ -1,6 +1,6 @@
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
-using Polochon.Abstractions.Domain;
+using Polochon.Abstractions.CQRS;
 using Polochon.Abstractions.Messaging;
 using Polochon.Messaging.AzureQueue.Proxy;
 
@@ -53,7 +53,7 @@ namespace Polochon.Messaging.AzureQueue
 
         /// <inheritdoc/>
         /// <exception cref="Exception">The poison queue could not be written to.</exception>
-        public async ValueTask PublishFailedMessageAsync(IIntegrationEvent message, Exception exception, CancellationToken cancellationToken)
+        public async ValueTask PublishFailedMessageAsync(IQueuedMessage message, Exception exception, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(message);
             ArgumentNullException.ThrowIfNull(exception);
@@ -65,7 +65,7 @@ namespace Polochon.Messaging.AzureQueue
                     MessageType = JsonRoundTrip.TypeName(type),
                     Payload = JsonSerializer.Serialize(message, type, jsonOptions),
                     Error = exception.ToString(),
-                    SourceMessageId = message.Id.ToString(),
+                    SourceMessageId = (message as INotification)?.Id.ToString(),
                 },
                 cancellationToken);
         }
@@ -157,7 +157,7 @@ namespace Polochon.Messaging.AzureQueue
                 var envelope = TryRead(taken.Body.ToString());
                 if (envelope is null || Rebuild(envelope) is not { } message)
                 {
-                    return new RequeueResult(RequeueOutcome.Unreadable, $"Message '{messageId}' cannot be read back as an integration event of type '{envelope?.MessageType ?? "unknown"}' by this process.");
+                    return new RequeueResult(RequeueOutcome.Unreadable, $"Message '{messageId}' cannot be read back as a queued message of type '{envelope?.MessageType ?? "unknown"}' by this process.");
                 }
 
                 var validation = inbox.Validate(message);
@@ -183,17 +183,17 @@ namespace Polochon.Messaging.AzureQueue
             return RequeueResult.Requeued;
         }
 
-        private IIntegrationEvent? Rebuild(ErrorMessageEnvelope envelope)
+        private IQueuedMessage? Rebuild(ErrorMessageEnvelope envelope)
         {
             var type = Type.GetType(envelope.MessageType, throwOnError: false);
-            if (type is null || type.IsAbstract || !typeof(IIntegrationEvent).IsAssignableFrom(type) || string.IsNullOrEmpty(envelope.Payload))
+            if (type is null || type.IsAbstract || !typeof(IQueuedMessage).IsAssignableFrom(type) || string.IsNullOrEmpty(envelope.Payload))
             {
                 return null;
             }
 
             try
             {
-                return JsonSerializer.Deserialize(envelope.Payload, type, jsonOptions) as IIntegrationEvent;
+                return JsonSerializer.Deserialize(envelope.Payload, type, jsonOptions) as IQueuedMessage;
             }
             catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException or ArgumentException)
             {

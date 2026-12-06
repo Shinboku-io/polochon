@@ -1,6 +1,5 @@
 using Microsoft.EntityFrameworkCore;
 using Polochon.Abstractions.CQRS;
-using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 using Polochon.Persistence;
 using Polochon.Tests.Domain;
@@ -91,17 +90,17 @@ namespace Polochon.Tests.Persistence
         public const string InvalidPayload = "cannot-be-stored";
 
         /// <summary>The messages published so far, in publish order.</summary>
-        public List<IIntegrationEvent> Published { get; } = [];
+        public List<IQueuedMessage> Published { get; } = [];
 
         /// <inheritdoc/>
-        public ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
+        public ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken)
         {
             Published.Add(message);
             return ValueTask.CompletedTask;
         }
 
         /// <inheritdoc/>
-        public MessageValidation Validate(IIntegrationEvent message)
+        public MessageValidation Validate(IQueuedMessage message)
             => message is TestIntegrationEvent { Payload: InvalidPayload }
                 ? MessageValidation.Invalid("A value changes after the round trip.", ["$.Payload"])
                 : MessageValidation.Valid;
@@ -136,7 +135,7 @@ namespace Polochon.Tests.Persistence
         public List<DbContext> Contexts { get; } = [];
 
         /// <inheritdoc/>
-        public void AddToContext(DbContext context, IReadOnlyCollection<IIntegrationEvent> messages)
+        public void AddToContext(DbContext context, IReadOnlyCollection<IQueuedMessage> messages)
         {
             Contexts.Add(context);
             Calls.AddRange(messages.Select(m => $"add:{((TestIntegrationEvent)m).Payload}"));
@@ -146,10 +145,10 @@ namespace Polochon.Tests.Persistence
         public void NotifyCommitted() => Calls.Add("committed");
 
         /// <inheritdoc/>
-        public MessageValidation Validate(IIntegrationEvent message) => MessageValidation.Valid;
+        public MessageValidation Validate(IQueuedMessage message) => MessageValidation.Valid;
 
         /// <inheritdoc/>
-        public ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
+        public ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken)
         {
             Calls.Add($"publish:{((TestIntegrationEvent)message).Payload}");
             return ValueTask.CompletedTask;

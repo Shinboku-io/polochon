@@ -1,8 +1,8 @@
 namespace Polochon.Abstractions.Messaging
 {
     /// <summary>
-    /// A message that could not be read back as an integration event (invalid envelope, unknown
-    /// type, invalid JSON), kept as it was found so it can be inspected and replayed from a
+    /// A message that could not be read back as an <see cref="IQueuedMessage"/> (invalid envelope,
+    /// unknown type, invalid JSON), kept as it was found so it can be inspected and replayed from a
     /// dead-letter queue (see <see cref="IPoisonQueue.PublishUnreadableMessageAsync"/>).
     /// </summary>
     /// <param name="Source">Where the message was read from, e.g. a queue or table name.</param>

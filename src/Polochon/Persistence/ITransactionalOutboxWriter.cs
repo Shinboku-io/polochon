@@ -1,5 +1,4 @@
 using Microsoft.EntityFrameworkCore;
-using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 
 namespace Polochon.Persistence
@@ -18,8 +17,8 @@ namespace Polochon.Persistence
         /// <c>SaveChanges</c>. Saves nothing itself.
         /// </summary>
         /// <param name="context">The unit of work's context, about to be saved.</param>
-        /// <param name="messages">The integration events raised in the unit of work.</param>
-        void AddToContext(DbContext context, IReadOnlyCollection<IIntegrationEvent> messages);
+        /// <param name="messages">The messages to store: the integration events raised in the unit of work.</param>
+        void AddToContext(DbContext context, IReadOnlyCollection<IQueuedMessage> messages);
 
         /// <summary>
         /// Signals that a <c>SaveChanges</c> including messages added by <see cref="AddToContext"/>

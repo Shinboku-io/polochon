@@ -1,7 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 
 namespace Polochon.Messaging.SqlServer
@@ -34,7 +33,7 @@ namespace Polochon.Messaging.SqlServer
     /// <b>Unknown and unreadable rows.</b> A row whose type this process does not know (e.g. delivered by
     /// a newer version of another module during a rolling deployment) stays in the inbox, with a
     /// warning, and is received again after <see cref="SqlServerInboxOptions.UnknownTypeRetryDelay"/>.
-    /// Only a row that cannot be read (invalid JSON, a type that is not an integration event) is moved
+    /// Only a row that cannot be read (invalid JSON, a type that is not an <see cref="IQueuedMessage"/>) is moved
     /// to the poison table as unreadable.
     /// </para>
     /// <para>
@@ -76,15 +75,16 @@ namespace Polochon.Messaging.SqlServer
 
         /// <inheritdoc/>
         /// <remarks>
-        /// Valid when the event's type name fits the table and resolves back to its type, and its JSON
+        /// Valid when the message's type name fits the table and resolves back to its type, and its JSON
         /// is the same after being read back and serialized again (see <see cref="JsonRoundTrip"/>).
         /// </remarks>
-        public MessageValidation Validate(IIntegrationEvent message) => core.Validate(message);
+        public MessageValidation Validate(IQueuedMessage message) => core.Validate(message);
 
         /// <inheritdoc/>
-        /// <remarks>Stores the event in a transaction of its own, once <see cref="Validate"/> accepts it.</remarks>
-        /// <exception cref="InvalidIntegrationEventException">The inbox cannot store the event.</exception>
-        public ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
+        /// <remarks>Stores the message in a transaction of its own, once <see cref="Validate"/> accepts it.</remarks>
+        /// <exception cref="InvalidIntegrationEventException">The inbox cannot store <paramref name="message"/>, an integration event.</exception>
+        /// <exception cref="ArgumentException">The inbox cannot store <paramref name="message"/>, a message of another kind.</exception>
+        public ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken)
             => core.PublishMessageAsync(message, cancellationToken);
 
         /// <inheritdoc/>
@@ -99,7 +99,7 @@ namespace Polochon.Messaging.SqlServer
         /// e.g. its body throws - readable again at once.
         /// </remarks>
         /// <exception cref="Exception">The inbox table could not be read, or an unreadable row could not be moved to the poison table.</exception>
-        public IAsyncEnumerable<IIntegrationEvent> ReadAllMessagesAsync(CancellationToken cancellationToken)
+        public IAsyncEnumerable<IQueuedMessage> ReadAllMessagesAsync(CancellationToken cancellationToken)
             => core.ReadAllMessagesAsync(cancellationToken);
 
         /// <inheritdoc/>

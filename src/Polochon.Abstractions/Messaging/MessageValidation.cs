@@ -1,7 +1,7 @@
 namespace Polochon.Abstractions.Messaging
 {
     /// <summary>
-    /// Whether an outbox or inbox can store an integration event and read it back unchanged (see
+    /// Whether an outbox or inbox can store a message (see <see cref="IQueuedMessage"/>) and read it back unchanged (see
     /// <see cref="IOutboxWriter.Validate"/> and <see cref="IInboxWriter.Validate"/>). An in-memory
     /// queue keeps the event itself, so it accepts any event; a persistent one checks that the
     /// event is the same after a round trip through its own serialization.

@@ -417,6 +417,8 @@ A module reacting to another module's event usually turns it into one of its own
 
 Each queue comes with its own dead-letter queue, of the same technology: the **outbox** with its **outbox error queue**, the **inbox** with its **poison queue**. A message is never dropped silently: it leaves a queue only once delivered or handled, or when it goes to that queue's dead-letter queue.
 
+The queues carry `IQueuedMessage`s (`Polochon.Abstractions.Messaging`), stored by type name and JSON payload. Integration events are one kind; the event bus and the inbox processor only route and handle that kind, so a message of another kind is moved to the outbox error queue by the bus, and to the poison queue by the inbox processor.
+
 1. **Commit.** Before saving, the unit of work checks every integration event it raised with the outbox (`IOutboxWriter.Validate`: an in-memory outbox accepts anything, a persistent one checks that the event is unchanged after a round trip through its serialization). If one is invalid, the commit throws an `InvalidIntegrationEventException` and nothing is saved: neither the event nor the changes that raised it. The error is logged and added to the current trace with the event's type and the JSON paths that change, never the values. To debug, `exception.IntegrationEvent` holds the event itself, and a persistent outbox can be configured to include the full payload.
 2. **Relay.** The event bus reads each outbox (`ReadPendingMessagesAsync`, which leases messages so concurrent readers skip them) and runs two checks for every other module:
    1. does it have a handler for the event's type? If not, it is not a destination;

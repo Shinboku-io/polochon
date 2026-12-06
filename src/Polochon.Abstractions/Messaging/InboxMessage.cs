@@ -1,9 +1,7 @@
-using Polochon.Abstractions.Domain;
-
 namespace Polochon.Abstractions.Messaging
 {
     /// <summary>
-    /// An integration event received from a module's inbox (see <see cref="IInboxReader.ReceiveMessagesAsync"/>),
+    /// A message received from a module's inbox (see <see cref="IInboxReader.ReceiveMessagesAsync"/>),
     /// which stays in the inbox until it is settled: <see cref="CompleteAsync"/> once handled,
     /// <see cref="DeadLetterAsync"/> if it is invalid, <see cref="RetryLaterAsync"/> if handling it failed.
     /// </summary>
@@ -13,12 +11,12 @@ namespace Polochon.Abstractions.Messaging
         /// Initializes a new instance of the <see cref="InboxMessage"/> class.
         /// </summary>
         /// <param name="id">Identifies the message in its inbox (see <see cref="IInboxMonitor"/>).</param>
-        /// <param name="message">The integration event received.</param>
+        /// <param name="message">The message received, e.g. an integration event.</param>
         /// <param name="attempt">How many times the message has been received, this time included: 1 the first time.</param>
         /// <exception cref="ArgumentException"><paramref name="id"/> is empty.</exception>
         /// <exception cref="ArgumentNullException"><paramref name="message"/> is <c>null</c>.</exception>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="attempt"/> is less than 1.</exception>
-        protected InboxMessage(string id, IIntegrationEvent message, int attempt)
+        protected InboxMessage(string id, IQueuedMessage message, int attempt)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(id);
             ArgumentNullException.ThrowIfNull(message);
@@ -32,8 +30,8 @@ namespace Polochon.Abstractions.Messaging
         /// <summary>Identifies the message in its inbox (see <see cref="IInboxMonitor"/>).</summary>
         public string Id { get; }
 
-        /// <summary>The integration event received.</summary>
-        public IIntegrationEvent Message { get; }
+        /// <summary>The message received, e.g. an integration event.</summary>
+        public IQueuedMessage Message { get; }
 
         /// <summary>How many times the message has been received, this time included: 1 the first time.</summary>
         public int Attempt { get; }

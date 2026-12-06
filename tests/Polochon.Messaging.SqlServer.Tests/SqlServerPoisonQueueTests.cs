@@ -1,6 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
-using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 using Xunit;
 
@@ -186,9 +185,9 @@ namespace Polochon.Messaging.SqlServer.Tests
 
             public TimeSpan Delay { get; init; }
 
-            public List<IIntegrationEvent> Received { get; } = [];
+            public List<IQueuedMessage> Received { get; } = [];
 
-            public async ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
+            public async ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken)
             {
                 await Task.Delay(Delay, cancellationToken);
                 lock (Received)
@@ -197,7 +196,7 @@ namespace Polochon.Messaging.SqlServer.Tests
                 }
             }
 
-            public MessageValidation Validate(IIntegrationEvent message) => Rejects ? MessageValidation.Invalid(Reason) : MessageValidation.Valid;
+            public MessageValidation Validate(IQueuedMessage message) => Rejects ? MessageValidation.Invalid(Reason) : MessageValidation.Valid;
         }
     }
 }

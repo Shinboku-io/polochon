@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 
 namespace Polochon.Messaging
@@ -23,7 +22,7 @@ namespace Polochon.Messaging
             }
         }
 
-        public static MonitoredMessage ToMonitored(MemoryQueue<IIntegrationEvent>.Entry entry, DateTimeOffset now)
+        public static MonitoredMessage ToMonitored(MemoryQueue<IQueuedMessage>.Entry entry, DateTimeOffset now)
             => new(
                 entry.Id,
                 TypeName(entry.Item),
@@ -34,7 +33,7 @@ namespace Polochon.Messaging
                 entry.LastError,
                 entry.Destinations);
 
-        public static MessagePage Page(MemoryQueue<IIntegrationEvent> queue, string? cursor, int pageSize)
+        public static MessagePage Page(MemoryQueue<IQueuedMessage> queue, string? cursor, int pageSize)
         {
             var now = queue.Now;
             var (page, next) = queue.Peek(cursor, pageSize);

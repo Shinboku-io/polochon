@@ -63,7 +63,8 @@ namespace Polochon.Abstractions.Messaging
     /// <summary>
     /// A module's inbox: the delivery point for integration events published by other modules'
     /// outboxes. The default one is in memory, so not durable; <c>Polochon.Messaging.AzureQueue</c>
-    /// stores them in an Azure Storage Queue.
+    /// stores them in an Azure Storage Queue, <c>Polochon.Messaging.SqlServer</c> in a table of the
+    /// module's database.
     /// </summary>
     public interface IInbox : IInboxWriter, IInboxReader
     {

@@ -15,7 +15,7 @@ Open source .NET kernel for building modular monoliths: a CQRS mediator, isolate
 | `Polochon` | The core kernel: the `IPolochonDispatcher` mediator, `ModuleBase` (isolated per-module DI container), module registration (`AddPolochon(p => ...)`), the event bus and inbox processing, base logging, per-module telemetry (traces and metrics of every command and query), module feature flags (`WithFeatureManagement()`), and the EF Core `UnitOfWork<TContext>`/`GenericRepository<T, TIdentifier>` persistence layer. |
 | `Polochon.Abstractions` | Shared contracts with no implementation: the CQRS interfaces (`IQuery`, `ICommand`, handlers, ...), the module interfaces (`IModularModule` and the module builders), the messaging and queue-monitoring interfaces, and the domain-modeling base types (`Entity<TIdentifier>`, `ValueObject`, `IDomainEvent`/`IIntegrationEvent`). Reference this from a module's application/domain layer if it shouldn't depend on the kernel implementation. |
 | `Polochon.Messaging.AzureQueue` | A durable inbox (and poison queue) for a module, in Azure Storage Queues: what other processes deliver its events to. |
-| `Polochon.Messaging.SqlServer` | A durable, transactional outbox (and its error queue) for a module, in its own SQL Server database: integration events are saved with the module's changes and relayed at least once. |
+| `Polochon.Messaging.SqlServer` | A durable, transactional outbox (and its error queue) and a durable inbox (and its poison queue) for a module, in its own SQL Server database: integration events are saved with the module's changes and relayed at least once. |
 | `Polochon.Persistence.SqlServer` | Swaps a module's default EF Core provider for SQL Server. |
 | `Polochon.FeatureManagement.Azure` | Makes an Azure App Configuration store the source of the host's feature flags (endpoint, identity, labels, refresh, Key Vault) - host-level only, so none of that plumbing reaches modules. |
 | `Polochon.Telemetry.OpenTelemetry` | Exports the host's and every module's traces, metrics and logs through OpenTelemetry (OTLP, e.g. to the .NET Aspire dashboard or a collector, and console). |
@@ -682,6 +682,8 @@ p.Declare<OrdersModule>(m => m
 - a message is never dropped: only a row that cannot be read back, one past `MaxDeliveryAttempts`, or one abandoned from the monitor, goes to the outbox error queue, a table of the same `DbContext` (moves are transactional);
 - a process reads a table it has not written to since its last read every `IdlePollInterval` (10 s by default): that bounds how long an event written by another process waits for an event bus host;
 - processed messages are deleted after `Retention` (default 1 day), during reads.
+
+The same package has a durable inbox, with its poison queue, in the module's database: `WithSqlServerInbox<TContext>()` on the declaration (or `WithSqlServerQueues<TContext>()` for both pairs, mapped by `modelBuilder.AddPolochonQueues()`), instead of an Azure Storage Queue inbox.
 
 Table, column, index and key names follow your database's conventions: `AddPolochonOutbox(o => ...)` takes them, and an EF naming convention (e.g. snake_case) applies to the columns when none is given. The outbox checks, when the module initializes, that its tables are mapped in the context: a missing `AddPolochonOutbox()` fails the host's startup with how to fix it, not the first message. See the [package README](src/Polochon.Messaging.SqlServer/README.md) for every option.
 

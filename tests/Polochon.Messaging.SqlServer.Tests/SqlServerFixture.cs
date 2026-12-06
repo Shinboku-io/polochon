@@ -9,8 +9,8 @@ namespace Polochon.Messaging.SqlServer.Tests
 {
     /// <summary>
     /// A throwaway database on the SQL Server named by the <c>POLOCHON_TEST_SQLSERVER</c>
-    /// connection string, created with the test model (including the outbox table and its filtered
-    /// indexes) and dropped afterwards. Without that variable, every test using it is skipped.
+    /// connection string, created with the test model (both queue pairs, with their indexes) and
+    /// dropped afterwards. Without that variable, every test using it is skipped.
     /// </summary>
     public sealed class SqlServerFixture : IAsyncLifetime
     {
@@ -28,6 +28,12 @@ namespace Polochon.Messaging.SqlServer.Tests
 
         /// <summary>The outbox error queue table, schema-qualified and quoted.</summary>
         public const string ErrorTable = $"[{OutboxTestDbContext.Schema}].[{ModelBuilderExtensions.DefaultOutboxErrorTableName}]";
+
+        /// <summary>The inbox table, schema-qualified and quoted.</summary>
+        public const string InboxTable = $"[{OutboxTestDbContext.Schema}].[{ModelBuilderExtensions.DefaultInboxTableName}]";
+
+        /// <summary>The poison queue table, schema-qualified and quoted.</summary>
+        public const string PoisonTable = $"[{OutboxTestDbContext.Schema}].[{ModelBuilderExtensions.DefaultPoisonTableName}]";
 
         private readonly string? serverConnectionString = Environment.GetEnvironmentVariable(ConnectionStringVariable);
         private readonly bool required = string.Equals(Environment.GetEnvironmentVariable(RequiredVariable), "true", StringComparison.OrdinalIgnoreCase);
@@ -62,6 +68,34 @@ namespace Polochon.Messaging.SqlServer.Tests
                 options,
                 NullLogger<SqlServerOutbox<OutboxTestDbContext>>.Instance,
                 timeProvider);
+
+        /// <summary>The test database's connection string, once created.</summary>
+        public string ConnectionString => connectionString ?? throw new InvalidOperationException("No SQL Server is configured.");
+
+        /// <summary>Creates an inbox over the test database.</summary>
+        public SqlServerInbox<OutboxTestDbContext> CreateInbox(SqlServerInboxOptions? options = null)
+            => new(
+                Services.GetRequiredService<IServiceScopeFactory>(),
+                options ?? new SqlServerInboxOptions(),
+                NullLogger<SqlServerInbox<OutboxTestDbContext>>.Instance);
+
+        /// <summary>Creates the inbox's poison queue over the test database.</summary>
+        public SqlServerPoisonQueue<OutboxTestDbContext> CreatePoisonQueue()
+            => new(Services.GetRequiredService<IServiceScopeFactory>(), NullLogger<SqlServerPoisonQueue<OutboxTestDbContext>>.Instance);
+
+        /// <summary>Reads every inbox row, in sequence order, untracked.</summary>
+        public async Task<List<InboxRecord>> ReadInboxRowsAsync()
+        {
+            await using var context = await CreateContextAsync();
+            return await context.Inbox.AsNoTracking().OrderBy(x => x.Sequence).ToListAsync();
+        }
+
+        /// <summary>Reads every poison queue row, in sequence order, untracked.</summary>
+        public async Task<List<PoisonRecord>> ReadPoisonRowsAsync()
+        {
+            await using var context = await CreateContextAsync();
+            return await context.Errors.AsNoTracking().OrderBy(x => x.Sequence).ToListAsync();
+        }
 
         /// <summary>Runs <paramref name="sql"/> against the test database.</summary>
         public async Task<int> ExecuteAsync(string sql)

@@ -19,6 +19,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other's messages, and a shared poison queue requeued one module's messages into the other's inbox.
 - `UsePolochonModule(moduleName)` on a `DbContextOptionsBuilder` (`Polochon.Persistence.SqlServer`): ties a
   context to its module, for its default schema. Call it in the context's design-time factory.
+- **SQL Server inbox pair** (`Polochon.Messaging.SqlServer`): `SqlServerInbox<TContext>` and its poison queue,
+  `SqlServerPoisonQueue<TContext>`, two tables of the module's own `DbContext`. It behaves like the Azure
+  Storage Queue inbox: rows are leased in batches (`UPDLOCK, READPAST`) in insertion order, their lease
+  renewed while they are handled; completed rows are deleted; a failed message waits `RetryDelay` (30
+  minutes) and is retried, never dead-lettered; an invalid one is moved to the poison table in one
+  statement; a row of a type this process does not know stays and is retried; an unreadable row goes to
+  the poison table as found. Its monitor supports every capability; abandoning refuses a message being
+  handled. Options: `SqlServerInboxOptions`, checked at registration.
+- `m.WithSqlServerInbox<TContext>()` ends a declaration with the SQL Server inbox pair, and
+  `m.WithSqlServerQueues<TContext>()` with both SQL Server pairs (inbox and outbox). A local module takes
+  both on its host builder.
+- `modelBuilder.AddPolochonInbox(o => ...)` maps the inbox table (`InboxMessages`) and its poison table
+  (`PoisonMessages`), with the same naming options as the outbox (`SqlServerInboxTables`).
+  `modelBuilder.AddPolochonQueues()` maps both pairs with their default names. A missing mapping fails the
+  module's startup, saying how to fix it.
+- The SQL Server queues, outbox pair included, report their location: server, database, schema and table,
+  without credentials. Two modules using the same table now fail the host's startup; the same names in two
+  databases do not.
+- `InboxRecordBase` and `PoisonRecordBase`: the columns of an inbox table and of a poison table, so one
+  context can map several inbox pairs, each with its own record types (`InboxRecord`, `PoisonRecord`).
+
+### Changed
+
+- `SqlServerPoisonQueue<TContext>` and `PoisonRecord` are no longer kept only to drain old rows: they are
+  the SQL Server inbox's poison queue. `AddPolochonPoisonQueue` still maps the poison table alone, only for
+  a module keeping an inbox of another technology to drain the rows a SQL Server poison queue wrote up to
+  0.9.0; `AddPolochonInbox` maps it with the inbox table (do not call both).
+- The SQL Server outbox builds its statements once per model rather than per context type, so two modules
+  sharing a context type, each with its own default schema, each use their own tables.
 
 ### Changed (breaking)
 

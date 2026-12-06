@@ -1,8 +1,11 @@
 # Polochon.Messaging.SqlServer
 
-A durable, transactional outbox, with its error queue, for Polochon modules, stored in the module's own SQL Server database. The outbox and its error queue are a pair: both are tables of the module's `DbContext`.
+Durable queues for Polochon modules, stored in the module's own SQL Server database, as two pairs of tables of the module's `DbContext`:
 
-This package has no inbox, so no poison queue either: a module's inbox and its poison queue come together, in one technology (e.g. `WithAzureQueueInbox` from `Polochon.Messaging.AzureQueue`).
+- a transactional **outbox** and its error queue (`WithSqlServerOutbox`);
+- an **inbox** and its poison queue (`WithSqlServerInbox`, see [Inbox pair](#inbox-pair)).
+
+A queue and its dead-letter queue always come together, in one technology. A module can take both SQL Server pairs (`WithSqlServerQueues`), or the outbox pair only, with an inbox pair of another technology (e.g. `WithAzureQueueInbox` from `Polochon.Messaging.AzureQueue`).
 
 By default, a module's integration events go to an in-memory outbox once its transaction has committed. A crash or restart loses them, and so does a crash between the commit and the hand-over. With this package:
 
@@ -108,9 +111,61 @@ The outbox and its error queue support every monitor capability. Resolve them fr
 
 Every other read goes through the primary key (`Sequence`). The options' `IndexName` callback renames them. Upgrading from an earlier version adds or changes some of them, and adds the `OutboxErrors` table: add a migration.
 
+## Inbox pair
+
+`WithSqlServerInbox<TContext>()` gives a module a durable inbox in its own database, with its poison queue in the same database. Processes relaying events to the module (the event bus, facades included) write to its inbox table, so its declaration registers the context's persistence too:
+
+```csharp
+protected override void OnModelCreating(ModelBuilder modelBuilder)
+{
+    modelBuilder.HasDefaultSchema("orders");
+    modelBuilder.AddPolochonQueues(); // [orders].[OutboxMessages], [OutboxErrors], [InboxMessages], [PoisonMessages]
+}
+
+services.AddPolochon(p => p
+    .Declare<OrdersModule>(m => m
+        .WithSqlServerQueues<OrdersDbContext>()   // or .WithSqlServerInbox<OrdersDbContext>() and an outbox of your choice
+        .WithSqlServer<OrdersDbContext>(connectionString))
+    .Host<OrdersModule>());
+```
+
+`AddPolochonInbox(o => ...)` maps the inbox pair alone (`SqlServerInboxTables`: schema, `TableName`, `PoisonTableName`, columns, indexes, keys). A local module takes `WithSqlServerInbox`/`WithSqlServerQueues` on its host builder. A missing mapping fails the module's startup with how to fix it.
+
+It behaves like the Azure Storage Queue inbox:
+
+| Step | What happens |
+|---|---|
+| Delivered | The event bus checks the event (`Validate`: a JSON round trip), then inserts a row (`MessageId`, type, JSON payload). |
+| Received | Readable rows are leased in batches (`ClaimBatchSize`, `UPDLOCK, READPAST`), in insertion order, and handed out one at a time. Readers in other processes skip them. The batch's lease (`LeaseDuration`) is renewed every half of it while its messages are handled. |
+| Completed | The row is deleted. |
+| Retried | The lease is released, with the error; the row waits `RetryDelay` (30 minutes by default) and keeps its position. A valid message is never dead-lettered for failing. |
+| Dead-lettered | Invalid (`PoisonMessageException`, validation): the row is moved to the poison table in one statement, as stored, with the reason. |
+| Left unsettled | A message not settled when the next is requested, or when the enumeration stops, is readable again at once; rows leased but never handed out get their attempt back. |
+| Process crash | The lease expires and another reader receives the row. |
+| Unknown type | A row whose type this process cannot load (e.g. during a rolling deployment) stays, with a warning, received again after `UnknownTypeRetryDelay`. |
+| Unreadable | A row whose JSON cannot be read, or whose type is not an integration event, is moved to the poison table as found. |
+
+Its monitor (`IInboxMonitor`) and the poison queue's (`IPoisonQueueMonitor`) support every capability: exact counts, paging through every row (with `VisibleAt` and `LastError` for the inbox), statistics in one query, abandon (moved to the poison table in one statement; a message being handled is refused, `false`), delete, purge, and requeue from the poison table back into the module's inbox.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `LeaseDuration` | 1 minute | How long readers skip a received message. Renewed while it is handled, so it only bounds the wait after a crash. |
+| `RetryDelay` | 30 minutes | How long a message whose handling failed waits before it is received again. |
+| `UnknownTypeRetryDelay` | 5 minutes | How long a row whose type this process cannot load waits. |
+| `ClaimBatchSize` | 10 | Most rows leased by one query. |
+| `AttemptWarningThreshold` | 5 | Attempt number above which receiving a message logs a warning. It is never removed for it. |
+| `IncludePayloadInValidationErrors` | `false` | Puts the event's full JSON in a failed validation. For debugging: it may hold personal data. |
+| `SerializerOptions` | `JsonSerializerDefaults.General` | How events are serialized, in the inbox and the poison table. |
+
+Indexes: `IX_{table}_Pending` on `Sequence`, including `LockedUntil`, `Attempts`, `CreatedAt`, for claiming and the statistics (no filter: every row is still to be handled); `IX_{table}_MessageId`, unique, for abandoning. The poison table keeps `IX_{table}_Id` and `IX_{table}_FailedAt`.
+
+## Queue locations
+
+Each SQL Server queue reports where it is: server, database, schema and table (`db.example.net/Sales/orders.InboxMessages`), read from the module's connection string without opening it, never with its credentials. The host refuses to start when two modules use the same table. A module whose context cannot be created at startup (e.g. a connection string resolved per request) reports an address of its own instead.
+
 ## Poison queue rows from 0.9.0 and earlier
 
-Up to 0.9.0, `WithSqlServerPoisonQueue` put a module's poison queue in a SQL Server table (`PoisonMessages`, `ErrorMessages` before 0.9), next to an inbox of another technology. 0.9.1 removes it: an inbox and its poison queue are a pair, so the poison queue now comes with the inbox (an Azure Storage Queue for `WithAzureQueueInbox`). To drain the rows already in the table:
+Up to 0.9.0, `WithSqlServerPoisonQueue` put a module's poison queue in a SQL Server table (`PoisonMessages`, `ErrorMessages` before 0.9), next to an inbox of another technology. 0.9.1 removes it: an inbox and its poison queue are a pair, so the poison queue now comes with the inbox (an Azure Storage Queue for `WithAzureQueueInbox`, the same `PoisonMessages` table for `WithSqlServerInbox`). A module moving to the SQL Server inbox keeps its rows in that table. A module keeping an inbox of another technology drains them:
 
 1. Keep `AddPolochonPoisonQueue()` in the `DbContext` for now, so the table stays mapped.
 2. Read the rows with a `SqlServerPoisonQueue<TContext>` created directly, and requeue each into the module's inbox, or delete it:

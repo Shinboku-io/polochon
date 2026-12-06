@@ -86,7 +86,7 @@ namespace Polochon.Messaging.SqlServer
             ThrowIfNotWholeSeconds(UnknownTypeRetryDelay, TimeSpan.FromSeconds(1), nameof(UnknownTypeRetryDelay));
         }
 
-        private static void ThrowIfNotWholeSeconds(TimeSpan value, TimeSpan minimum, string name)
+        internal static void ThrowIfNotWholeSeconds(TimeSpan value, TimeSpan minimum, string name)
         {
             ArgumentOutOfRangeException.ThrowIfLessThan(value, minimum, name);
             ArgumentOutOfRangeException.ThrowIfGreaterThan(value.TotalSeconds, int.MaxValue, name);

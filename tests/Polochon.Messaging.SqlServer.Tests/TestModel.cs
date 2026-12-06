@@ -36,10 +36,10 @@ namespace Polochon.Messaging.SqlServer.Tests
         public void Raise(INotification notification) => AddEvent(notification);
     }
 
-    /// <summary>A module context mapping an aggregate and the outbox table.</summary>
+    /// <summary>A module context mapping an aggregate and both queue pairs (outbox, inbox).</summary>
     public sealed class OutboxTestDbContext : DbContext
     {
-        /// <summary>The schema both tables live in.</summary>
+        /// <summary>The schema every table lives in.</summary>
         public const string Schema = "outbox_tests";
 
         /// <summary>Creates the context with the given options.</summary>
@@ -54,8 +54,11 @@ namespace Polochon.Messaging.SqlServer.Tests
         /// <summary>The outbox rows.</summary>
         public DbSet<OutboxRecord> Outbox => Set<OutboxRecord>();
 
-        /// <summary>The error queue table.</summary>
+        /// <summary>The poison queue table.</summary>
         public DbSet<PoisonRecord> Errors => Set<PoisonRecord>();
+
+        /// <summary>The inbox rows.</summary>
+        public DbSet<InboxRecord> Inbox => Set<InboxRecord>();
 
         /// <inheritdoc/>
         protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
@@ -66,8 +69,7 @@ namespace Polochon.Messaging.SqlServer.Tests
         {
             _ = modelBuilder.HasDefaultSchema(Schema);
             _ = modelBuilder.Entity<OutboxTestAggregate>(builder => builder.HasKey(x => x.Identifier));
-            _ = modelBuilder.AddPolochonOutbox();
-            _ = modelBuilder.AddPolochonPoisonQueue();
+            _ = modelBuilder.AddPolochonQueues();
         }
     }
 

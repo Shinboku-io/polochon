@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **No two modules share a queue.** At startup, the host fails when two modules report the same queue
   (same technology and address), naming the queue and both modules. A shared inbox gave each module the
   other's messages, and a shared poison queue requeued one module's messages into the other's inbox.
+- `UsePolochonModule(moduleName)` on a `DbContextOptionsBuilder` (`Polochon.Persistence.SqlServer`): ties a
+  context to its module, for its default schema. Call it in the context's design-time factory.
 
 ### Changed (breaking)
 
@@ -27,9 +29,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the module starts. `WithAzureQueueInbox` no longer uses the options instance itself, but a copy for each
   module, so one instance holding only `QueueEndpoint` can serve every module.
   `AzureQueueInbox` and `AzureQueuePoisonQueue`, when created directly, need their queue's name set.
+- **A module's default SQL schema is its name in snake_case** (`Polochon.Persistence.SqlServer`). A context
+  registered with `WithSqlServer` gets `order_history` as its default schema for a module named
+  `OrderHistory`, its tables and Polochon's queue tables alike, unless its `OnModelCreating` calls
+  `HasDefaultSchema`. Two modules sharing a context type each get their own model. When a module starts, it
+  fails if its context's migrations put a table in another schema than its model does, saying how to fix
+  it. `Polochon.Persistence.SqlServer` now depends on `Polochon`, for that check.
 
 ### Migrating from 0.9
 
+- **SQL schemas.** A context without `HasDefaultSchema` used `dbo` (its migrations history table too): it
+  now uses the module's schema, and the module fails to start until its migrations agree. Either keep
+  `dbo` with `modelBuilder.HasDefaultSchema("dbo")` in `OnModelCreating`, or move to the module's schema:
+  add `UsePolochonModule(moduleName)` to the design-time factory, then add a migration (it moves the
+  tables; move the `__EFMigrationsHistory` rows to the new schema's history table before applying it).
 - **Azure poison queues.** A module that relied on the `error-queue` default now uses `{module}-poison`.
   Polochon never creates queues: create it, then move what `error-queue` holds to the poison queue of the
   module each message belongs to. To keep `error-queue` instead, set `PoisonQueueName = "error-queue"`:

@@ -20,7 +20,7 @@ namespace Shop.Orders
         /// </summary>
         /// <param name="polochon">The host's Polochon builder.</param>
         /// <param name="connectionString">The orders module's SQL Server database.</param>
-        /// <param name="inbox">The orders module's inbox queue.</param>
+        /// <param name="inbox">The Azure Storage account of its inbox pair; the queue names are left to their defaults (<c>orders-inbox</c>, <c>orders-poison</c>).</param>
         /// <returns>The same builder, for chaining.</returns>
         public static PolochonBuilder DeclareOrders(this PolochonBuilder polochon, string connectionString, PersistentInboxOptions inbox)
             => polochon.Declare<OrdersModule>(m => m

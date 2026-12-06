@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The notifications module: confirms each placed order. A Host turns the orders module's OrderPlaced
+    event into a worker message; a Worker sends the confirmation, with a sender only Workers register.
+    Hosts reach it through the DeclareNotifications/HostNotifications/NotificationsWorker extensions
+    only; everything else stays internal.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="../Shop.Contracts/Shop.Contracts.csproj" />
+    <ProjectReference Include="../../../src/Polochon/Polochon.csproj" />
+    <ProjectReference Include="../../../src/Polochon.Persistence.SqlServer/Polochon.Persistence.SqlServer.csproj" />
+    <ProjectReference Include="../../../src/Polochon.Messaging.SqlServer/Polochon.Messaging.SqlServer.csproj" />
+    <ProjectReference Include="../../../src/Polochon.Messaging.AzureQueue/Polochon.Messaging.AzureQueue.csproj" />
+  </ItemGroup>
+</Project>

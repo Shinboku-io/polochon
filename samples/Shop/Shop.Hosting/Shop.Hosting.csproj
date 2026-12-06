@@ -3,10 +3,11 @@
   <ItemGroup>
     <ProjectReference Include="../Shop.Catalog/Shop.Catalog.csproj" />
     <ProjectReference Include="../Shop.Orders/Shop.Orders.csproj" />
+    <ProjectReference Include="../Shop.Notifications/Shop.Notifications.csproj" />
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Only to create the inbox queues on first run (ShopQueues). -->
+    <!-- Only to create the Azure Storage queues on first run (ShopQueues). -->
     <PackageReference Include="Azure.Storage.Queues" />
   </ItemGroup>
 </Project>

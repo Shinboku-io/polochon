@@ -4,7 +4,8 @@ namespace Polochon.Abstractions.Messaging
 {
     /// <summary>
     /// Thrown while handling a message that is invalid in itself, so handling it again can never
-    /// succeed: the message is moved to the module's error queue instead of being retried.
+    /// succeed: the message is moved to its queue's dead-letter queue (the poison queue of an inbox or a
+    /// worker inbox) instead of being retried.
     /// </summary>
     /// <remarks>
     /// Any other exception means the message is valid but could not be handled this time (a bug or

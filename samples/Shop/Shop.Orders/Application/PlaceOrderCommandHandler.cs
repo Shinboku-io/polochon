@@ -6,7 +6,7 @@ using Shop.Orders.Infrastructure;
 
 namespace Shop.Orders.Application
 {
-    /// <summary>Places an order for an item this module knows. Idempotent on the order's identifier.</summary>
+    /// <summary>Places an order for an item this module knows, publishing <see cref="OrderPlaced"/>. Idempotent on the order's identifier.</summary>
     internal sealed class PlaceOrderCommandHandler : ICommandHandler<PlaceOrderCommand>
     {
         private readonly OrdersUnitOfWork unitOfWork;
@@ -29,12 +29,12 @@ namespace Shop.Orders.Application
             }
 
             // Known once the catalog's ItemRegistered event has been handled from this module's inbox.
-            if (await unitOfWork.OrderableItems.GetByIdAsync(command.ItemId, cancellationToken) is null)
+            if (await unitOfWork.OrderableItems.GetByIdAsync(command.ItemId, cancellationToken) is not { } item)
             {
                 return CommandResult.Failure(OrdersErrors.UnknownItem);
             }
 
-            _ = await unitOfWork.Orders.AddAsync(new Order(command.OrderId, command.ItemId, command.Quantity), cancellationToken);
+            _ = await unitOfWork.Orders.AddAsync(Order.Place(command.OrderId, item, command.Quantity), cancellationToken);
             await unitOfWork.CommitAsync(cancellationToken);
             return CommandResult.Success();
         }

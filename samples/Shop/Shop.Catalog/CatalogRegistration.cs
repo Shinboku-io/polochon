@@ -20,7 +20,7 @@ namespace Shop.Catalog
         /// </summary>
         /// <param name="polochon">The host's Polochon builder.</param>
         /// <param name="connectionString">The catalog's SQL Server database.</param>
-        /// <param name="inbox">The catalog's inbox queue.</param>
+        /// <param name="inbox">The Azure Storage account of its inbox pair; the queue names are left to their defaults (<c>catalog-inbox</c>, <c>catalog-poison</c>).</param>
         /// <returns>The same builder, for chaining.</returns>
         public static PolochonBuilder DeclareCatalog(this PolochonBuilder polochon, string connectionString, PersistentInboxOptions inbox)
             => polochon.Declare<CatalogModule>(m => m

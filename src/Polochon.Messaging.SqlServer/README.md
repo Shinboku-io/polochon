@@ -7,7 +7,7 @@ Durable queues for Polochon modules, stored in the module's own SQL Server datab
 
 A queue and its dead-letter queue always come together, in one technology. A module can take both SQL Server pairs (`WithSqlServerQueues`), or the outbox pair only, with an inbox pair of another technology (e.g. `WithAzureQueueInbox` from `Polochon.Messaging.AzureQueue`).
 
-By default, a module's integration events go to an in-memory outbox once its transaction has committed. A crash or restart loses them, and so does a crash between the commit and the hand-over. With this package:
+By default, a module's integration events (and worker messages) go to an in-memory outbox once its transaction has committed. A crash or restart loses them, and so does a crash between the commit and the hand-over. With this package:
 
 - integration events are saved **in the same transaction** as the changes that raised them: both are saved, or neither is;
 - the event bus relays them **at least once**: a delivery that fails or is interrupted is retried, so a receiving module can get the same message twice. Integration events are immutable records, and their handlers must be idempotent;
@@ -20,14 +20,13 @@ By default, a module's integration events go to an in-memory outbox once its tra
    ```csharp
    protected override void OnModelCreating(ModelBuilder modelBuilder)
    {
-       modelBuilder.HasDefaultSchema("orders");
        modelBuilder.AddPolochonOutbox(); // tables [orders].[OutboxMessages] and [orders].[OutboxErrors]
    }
    ```
 
-   Modules sharing a database must not share these tables: give each its own schema or table names. The options callback names the schema, tables, columns, indexes and primary keys, e.g. `AddPolochonOutbox(o => o.TableName = "Outbox")` (`SqlServerOutboxTables`).
+   The tables follow the context's default schema: registered with `WithSqlServer` (`Polochon.Persistence.SqlServer`), it is the module's name in snake_case (`orders` here, `order_history` for `OrderHistory`) unless `OnModelCreating` calls `HasDefaultSchema`. Modules sharing a database must not share these tables: give each its own schema or table names; the host refuses to start when two modules use the same table. The options callback names the schema, tables, columns, indexes and primary keys, e.g. `AddPolochonOutbox(o => o.TableName = "Outbox")` (`SqlServerOutboxTables`).
 
-2. Register the outbox on the module's declaration, after its durable inbox and persistence:
+2. Register the outbox on the module's declaration, with the context's persistence:
 
    ```csharp
    services.AddPolochon(p => p
@@ -38,7 +37,7 @@ By default, a module's integration events go to an in-memory outbox once its tra
        .Host<OrdersModule>());
    ```
 
-   A local module (hosted, not declared) takes the same calls on its host builder, `p.Host<OrdersModule>(h => h.WithSqlServer<OrdersDbContext>(connectionString).WithSqlServerOutbox<OrdersDbContext>())`. See the repository's README, "Declaring and hosting modules", for the full rules.
+   A local module (hosted, not declared) takes the same calls on its host builder, `p.Host<OrdersModule>(h => h.WithSqlServer<OrdersDbContext>(connectionString).WithSqlServerOutbox<OrdersDbContext>())`. See the repository's README, "Declaring and running modules", for the full rules.
 
 The module's `UnitOfWork<OrdersDbContext>` then checks each integration event and adds it to the context before `SaveChanges`. Nothing else changes in the module's code.
 
@@ -54,7 +53,7 @@ When the module initializes, the outbox checks that `OrdersDbContext` can be cre
 | Retried | The row is given back, readable again after the bus's delay, for the modules that did not get it only (stored as JSON in the `Destinations` column). It is never dead-lettered for failing, unless the event bus's `MaxDeliveryAttempts` is set: it then moves to the outbox's error queue, with those modules. |
 | Process crash | The lease expires after `LeaseDuration` and another reader takes the row over. |
 | Unknown type | A row whose type this process cannot load (e.g. written by a newer version during a rolling deployment) stays pending, read again after `UnknownTypeRetryDelay`. |
-| Unreadable | A row whose JSON cannot be read, or whose type is not an integration event, is moved to the outbox's error queue with its original content, in one transaction: written there and marked processed, or left pending. |
+| Unreadable | A row whose JSON cannot be read, or whose type is not a queued message, is moved to the outbox's error queue with its original content, in one transaction: written there and marked processed, or left pending. |
 | Cleanup | During reads, at most every `CleanupInterval`, processed rows older than `Retention` are deleted in batches. Pending rows are never deleted. |
 
 All dates come from the database clock, so leases hold across processes.
@@ -75,9 +74,9 @@ All dates come from the database clock, so leases hold across processes.
 
 The retry delays themselves (5 minutes when a module's inbox cannot store the event, 30 seconds when writing to it failed) are the event bus's: see `EventBusOptions`.
 
-## Events must survive a JSON round trip
+## Messages must survive a JSON round trip
 
-Events are stored as JSON and read back when relayed. So `Validate` serializes each event, reads it back and serializes it again: if the two JSONs differ, or reading back fails, the event is invalid. The unit of work then throws an `InvalidIntegrationEventException` before saving anything, and `PublishMessageAsync` throws it before storing (an `ArgumentException` for a queued message that is not an integration event).
+Messages are stored as JSON and read back when relayed. So `Validate` serializes each one, reads it back and serializes it again: if the two JSONs differ, or reading back fails, the message is invalid. For an integration event, the unit of work then throws an `InvalidIntegrationEventException` before saving anything, and `PublishMessageAsync` throws it before storing; for an invalid message of another kind (a worker message), `PublishMessageAsync` throws an `ArgumentException`.
 
 The error names the event type and the JSON paths that change (e.g. `$.Items[0].Price`), never their values, so personal data does not end up in logs. To debug, `exception.IntegrationEvent` holds the event itself, and `IncludePayloadInValidationErrors` adds the full JSON. Usual causes:
 
@@ -118,7 +117,6 @@ Every other read goes through the primary key (`Sequence`). The options' `IndexN
 ```csharp
 protected override void OnModelCreating(ModelBuilder modelBuilder)
 {
-    modelBuilder.HasDefaultSchema("orders");
     modelBuilder.AddPolochonQueues(); // [orders].[OutboxMessages], [OutboxErrors], [InboxMessages], [PoisonMessages]
 }
 
@@ -140,12 +138,12 @@ It behaves like the Azure Storage Queue inbox:
 | Delivered | The event bus checks the event (`Validate`: a JSON round trip), then inserts a row (`MessageId`, type, JSON payload). |
 | Received | Readable rows are leased in batches (`ClaimBatchSize`, `UPDLOCK, READPAST`), in insertion order, and handed out one at a time. Readers in other processes skip them. The batch's lease (`LeaseDuration`) is renewed every half of it while its messages are handled. |
 | Completed | The row is deleted. |
-| Retried | The lease is released, with the error; the row waits `RetryDelay` (30 minutes by default) and keeps its position. A valid message is never dead-lettered for failing. |
+| Retried | The lease is released, with the error; the row is hidden for `RetryDelay` (30 minutes by default) and keeps its place in insertion order, unlike the in-memory inbox, which moves it to the end. A valid message is never dead-lettered for failing. |
 | Dead-lettered | Invalid (`PoisonMessageException`, validation): the row is moved to the poison table in one statement, as stored, with the reason. |
 | Left unsettled | A message not settled when the next is requested, or when the enumeration stops, is readable again at once; rows leased but never handed out get their attempt back. |
 | Process crash | The lease expires and another reader receives the row. |
 | Unknown type | A row whose type this process cannot load (e.g. during a rolling deployment) stays, with a warning, received again after `UnknownTypeRetryDelay`. |
-| Unreadable | A row whose JSON cannot be read, or whose type is not an integration event, is moved to the poison table as found. |
+| Unreadable | A row whose JSON cannot be read, or whose type is not a queued message, is moved to the poison table as found. A message of the wrong kind (an integration event in a worker inbox, a worker message in an inbox) goes to the poison table too. |
 
 Its monitor (`IInboxMonitor`) and the poison queue's (`IPoisonQueueMonitor`) support every capability: exact counts, paging through every row (with `VisibleAt` and `LastError` for the inbox), statistics in one query, abandon (moved to the poison table in one statement; a message being handled is refused, `false`), delete, purge, and requeue from the poison table back into the module's inbox.
 

@@ -40,7 +40,7 @@ namespace Polochon.Abstractions.Messaging
         /// </summary>
         /// <remarks>
         /// A message that cannot be read back as an <see cref="IQueuedMessage"/> is never returned: it is
-        /// moved to the module's error queue, then removed. If the error queue fails, it stays in
+        /// moved to the inbox's poison queue, then removed. If the poison queue fails, it stays in
         /// the inbox and the enumeration throws.
         /// </remarks>
         /// <param name="cancellationToken">Stops receiving between two messages.</param>

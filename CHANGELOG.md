@@ -6,7 +6,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.10.0] - Unreleased
+## [0.10.0] - 2026-12-07
 
 Minor release, with breaking changes: a process runs each module it knows as a **Host** (its commands,
 queries and inbox, read by a message pump that is now on by default) or as a **Worker** (its worker inbox
@@ -192,7 +192,8 @@ without a default schema need a migration, and Azure poison queues change name.
 - The SQL Server table mapping check skips a context that cannot be created at startup (e.g. a connection
   string resolved per request), instead of failing the module.
 - `CommandResultBehavior` lets a worker message's `PoisonMessageException` and `MessageValidationException`
-  through, so the Worker moves it to the poison queue; for commands and queries, both behave as before.
+  through, so the Worker moves it to the poison queue. For commands and queries, a `MessageValidationException`
+  behaves as before, and a `PoisonMessageException` reports `VALIDATION_FAILED` (see Fixed).
   `PolochonTelemetry` documents the new `worker_message` kind.
 - `InboxMessage.RetryLaterAsync` documents that the order in which a retried message comes back depends on
   the inbox: the in-memory inbox moves it to the end of its queue, the SQL Server inbox keeps its place,
@@ -200,6 +201,11 @@ without a default schema need a migration, and Azure poison queues change name.
 
 ### Fixed
 
+- A command handler throwing a `PoisonMessageException` was reported as `UNEXPECTED_ERROR`, so an integration
+  event mapped to that command (`IntegrationEventToCommandHandler`) stayed in the inbox and was retried
+  forever. `CommandResultBehavior` now reports it as `VALIDATION_FAILED`, with the exception's message as the
+  one validation failure: by default, the event goes to the inbox's poison queue. A caller sending the
+  command directly gets `VALIDATION_FAILED` too.
 - A unit of work's `RollbackAsync` also discards the integration events collected by a commit that failed,
   so a later commit no longer publishes them.
 

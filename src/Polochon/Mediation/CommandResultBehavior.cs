@@ -11,6 +11,8 @@ namespace Polochon.Mediation
     /// <list type="bullet">
     ///   <item><see cref="BusinessRuleException"/> reports its own code.</item>
     ///   <item><see cref="MessageValidationException"/> reports its code, or <see cref="ResultCode.ValidationFailed"/>, and every validation failure in <see cref="CommandResult.Errors"/>.</item>
+    ///   <item><see cref="PoisonMessageException"/> reports <see cref="ResultCode.ValidationFailed"/>, with its message as the one validation failure: the message is invalid in itself.
+    ///   So a command an integration event was mapped to (<see cref="IntegrationEventToCommandHandler{TEvent, TCommand}"/>) moves the event to the poison queue by default.</item>
     ///   <item>Any other exception is logged and reported as <see cref="ResultCode.UnexpectedError"/>.</item>
     /// </list>
     /// Cancellation still propagates. For a worker message (<see cref="IWorkerMessage"/>), a
@@ -63,6 +65,12 @@ namespace Polochon.Mediation
             catch (MessageValidationException ex)
             {
                 return Failure(ex.Error ?? ResultCode.ValidationFailed, ex.Errors);
+            }
+            catch (PoisonMessageException ex)
+            {
+                // Not an unexpected error: retrying the message can never succeed.
+                logger.LogWarning(ex, "{MessageType} is invalid: reported as a validation failure.", typeof(TRequest).Name);
+                return Failure(ResultCode.ValidationFailed, [new ValidationError { Code = ResultCode.ValidationFailed, Message = ex.Message }]);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

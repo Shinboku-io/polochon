@@ -16,8 +16,8 @@ dotnet add package Polochon.Abstractions
 | `Polochon.Abstractions.Results` | `CommandResult`, `ResultCode`, `BusinessRuleException` |
 | `Polochon.Abstractions.Domain` | `Entity<TIdentifier>`, `ValueObject`, `IDomainEvent`, `IIntegrationEvent`, `IRaiseEventOnDelete` |
 | `Polochon.Abstractions.Persistence` | `IUnitOfWork`, `IReadOnlyRepository<,>`, `IMutableRepository<,>`, specifications |
-| `Polochon.Abstractions.Modules` | `IModularModule`, the builders of `AddPolochon(p => ...)`: `IModuleInboxChoice` and `IDurableModuleDeclaration` (`p.Declare<T>`), `IHostedModuleBuilder` (`p.Host<T>`), `IModuleBuilder<TSelf>` |
-| `Polochon.Abstractions.Messaging` | Outbox, inbox and poison queue contracts, their monitors (`IOutboxMonitor`, `IOutboxErrorQueueMonitor`, `IInboxMonitor`, `IPoisonQueueMonitor`), `IntegrationEventToCommandHandler<,>` |
+| `Polochon.Abstractions.Modules` | `IModularModule`, the builders of `AddPolochon(p => ...)`: `IModuleDeclaration` (`p.Declare<T>`), `IWorkerDeclaration` and `IDurableWorkerDeclaration` (`m.WithWorker(...)`), `IHostedModuleBuilder` (`p.Host<T>`), `IWorkerModuleBuilder` (`p.Worker<T>`), `IModuleBuilder<TSelf>`; `ModuleNames` (a module's name in kebab-case and snake_case, as infrastructure names default to) |
+| `Polochon.Abstractions.Messaging` | Outbox, inbox and poison queue contracts, `IQueuedMessage` (what they carry), their monitors (`IOutboxMonitor`, `IOutboxErrorQueueMonitor`, `IInboxMonitor`, `IPoisonQueueMonitor`), `QueueLocation` (where a durable queue is), `IntegrationEventToCommandHandler<,>`; worker messages: `IWorkerMessage` (an `IMessage<CommandResult>`), `IWorkerMessageHandler<T>`, `WorkerMessageHandlingException`, `IWorkerMessageSource`, `IWorkerMessageSender`, `IntegrationEventToWorkerMessageHandler<,>`, `InvalidWorkerMessageException`, `PolochonQueueKeys` |
 | `Polochon.Abstractions.Messaging.Administration` | The queue administration queries and commands, `IQueueAdministrationPolicy`, `QueueAdministrationCodes` |
 | `Polochon.Abstractions.Security` | `IUserIdentityProvider` |
 | `Polochon.Abstractions.Telemetry` | `IModuleTelemetry` |

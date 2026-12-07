@@ -1,6 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 using Polochon.Abstractions.Modules;
 using Polochon.Messaging;
@@ -233,15 +232,15 @@ namespace Polochon.Tests
         /// The host starts hosted services in registration order: the lifecycle service, which
         /// initializes the modules, must come before the hosted services a module's builder adds
         /// (an inbox processor reads its module's inbox as it starts) and before the event bus. Every
-        /// module processed automatically gets its own processor.
+        /// Host gets its own message pump.
         /// </summary>
         [Fact(DisplayName = "The lifecycle service starts before every module's inbox processor and the event bus")]
         public async Task LifecycleServiceStartsFirst()
         {
             var services = new ServiceCollection().AddLogging();
             _ = services.AddPolochon(p => p
-                .Host<AlphaModule>(h => h.WithAutoInboxProcessing())
-                .Host<BetaModule>(h => h.WithAutoInboxProcessing()));
+                .Host<AlphaModule>()
+                .Host<BetaModule>());
             await using var provider = services.BuildServiceProvider();
             var hosted = provider.GetServices<IHostedService>().ToList();
 
@@ -300,7 +299,6 @@ namespace Polochon.Tests
         [Fact(DisplayName = "Null callbacks throw")]
         public void NullCallbacksThrow()
         {
-            _ = Assert.Throws<ArgumentNullException>(() => new ServiceCollection().AddPolochon(p => p.Declare<AlphaModule>(null!)));
             _ = Assert.Throws<ArgumentNullException>(() => new ServiceCollection().AddPolochon(p => p.Declare<AlphaModule>(m => m.WithDurableInbox(null!))));
             _ = Assert.Throws<ArgumentNullException>(() => new ServiceCollection().AddPolochon(p => p.Host<AlphaModule>(h => h.ConfigureModule(null!))));
             _ = Assert.Throws<ArgumentNullException>(() => ((IServiceCollection)null!).AddPolochon());
@@ -329,16 +327,16 @@ namespace Polochon.Tests
         /// <summary>Stands for a durable inbox: never read in these tests.</summary>
         private sealed class DurableInbox : IInbox
         {
-            public ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
+            public ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken)
                 => throw new NotSupportedException();
 
-            public MessageValidation Validate(IIntegrationEvent message)
+            public MessageValidation Validate(IQueuedMessage message)
                 => throw new NotSupportedException();
 
             public IAsyncEnumerable<InboxMessage> ReceiveMessagesAsync(CancellationToken cancellationToken)
                 => throw new NotSupportedException();
 
-            public IAsyncEnumerable<IIntegrationEvent> ReadAllMessagesAsync(CancellationToken cancellationToken)
+            public IAsyncEnumerable<IQueuedMessage> ReadAllMessagesAsync(CancellationToken cancellationToken)
                 => throw new NotSupportedException();
         }
     }

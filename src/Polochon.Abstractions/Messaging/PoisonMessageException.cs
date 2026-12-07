@@ -4,7 +4,8 @@ namespace Polochon.Abstractions.Messaging
 {
     /// <summary>
     /// Thrown while handling a message that is invalid in itself, so handling it again can never
-    /// succeed: the message is moved to the module's error queue instead of being retried.
+    /// succeed: the message is moved to its queue's dead-letter queue (the poison queue of an inbox or a
+    /// worker inbox) instead of being retried.
     /// </summary>
     /// <remarks>
     /// Any other exception means the message is valid but could not be handled this time (a bug or
@@ -49,6 +50,7 @@ namespace Polochon.Abstractions.Messaging
         ///   <item>a <see cref="PoisonMessageException"/>;</item>
         ///   <item>a <see cref="MessageValidationException"/>;</item>
         ///   <item>an <see cref="IntegrationEventHandlingException"/> flagged as poison (see <see cref="IntegrationEventHandlingException.IsPoison"/>: by default, its command failed validation);</item>
+        ///   <item>a <see cref="WorkerMessageHandlingException"/> flagged as poison (see <see cref="WorkerMessageHandlingException.IsPoison"/>: the worker message failed validation);</item>
         ///   <item>an <see cref="AggregateException"/> whose inner exceptions are all poison.</item>
         /// </list>
         /// </summary>
@@ -63,6 +65,7 @@ namespace Polochon.Abstractions.Messaging
             {
                 PoisonMessageException or MessageValidationException => true,
                 IntegrationEventHandlingException handling => handling.IsPoison,
+                WorkerMessageHandlingException handling => handling.IsPoison,
                 AggregateException aggregate => aggregate.InnerExceptions.Count > 0 && aggregate.InnerExceptions.All(IsPoison),
                 _ => false,
             };

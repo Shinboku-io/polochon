@@ -3,12 +3,15 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Polochon.Abstractions.Modules
 {
     /// <summary>
-    /// Configures a module this process runs (<c>p.Host&lt;TModule&gt;(h => ...)</c>): what applies
+    /// Configures a module this process runs as a Host (<c>p.Host&lt;TModule&gt;(h => ...)</c>): what applies
     /// only where the module runs, such as its options, feature management and inbox processing.
     /// </summary>
     /// <remarks>
-    /// A declared module gets its infrastructure (inbox, outbox, queues, database) from its
-    /// declaration; only a local module, hosted without being declared, gets it here.
+    /// A Host handles the module's commands and queries, and processes its inbox: a message pump reads it
+    /// until the process stops, unless it is turned off (<c>h.WithoutInboxProcessing()</c>). A Host never
+    /// processes the module's worker inbox (see <see cref="IWorkerModuleBuilder"/>). A declared module gets
+    /// its infrastructure (inbox, outbox, queues, database) from its declaration; only a local module, hosted
+    /// without being declared, gets it here.
     /// </remarks>
     public interface IHostedModuleBuilder : IModuleBuilder<IHostedModuleBuilder>
     {

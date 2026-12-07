@@ -1,5 +1,6 @@
-# The infrastructure of the distributed samples (Microservices and ConsoleDrain): SQL Server for the
-# modules' databases and outboxes, Azurite for their inbox queues. Development only.
+# The infrastructure of the distributed samples (Microservices and Worker): SQL Server for the
+# modules' databases, outboxes and the notifications inbox, Azurite for their Azure Storage queues.
+# Development only.
 services:
   sqlserver:
     image: mcr.microsoft.com/mssql/server:2025-latest

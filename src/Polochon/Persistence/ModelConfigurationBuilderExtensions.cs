@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using Microsoft.EntityFrameworkCore.Metadata.Conventions;
 using Polochon.Abstractions.Domain;
+using Polochon.Abstractions.Messaging;
 
 namespace Polochon.Persistence
 {
@@ -12,10 +13,11 @@ namespace Polochon.Persistence
     public static class ModelConfigurationBuilderExtensions
     {
         /// <summary>
-        /// Adds Polochon's conventions to the model: every entity raising events
-        /// (<see cref="IDomainEventSource"/>, <see cref="IIntegrationEventSource"/>, e.g. an
-        /// <c>Entity&lt;TIdentifier&gt;</c> aggregate) gets its <c>DomainEvents</c> and
-        /// <c>IntegrationEvents</c> collections ignored, wherever and whenever it is declared - so
+        /// Adds Polochon's conventions to the model: every entity raising events or worker messages
+        /// (<see cref="IDomainEventSource"/>, <see cref="IIntegrationEventSource"/>,
+        /// <see cref="IWorkerMessageSource"/>, e.g. an <c>Entity&lt;TIdentifier&gt;</c> aggregate) gets its
+        /// <c>DomainEvents</c>, <c>IntegrationEvents</c> and <c>WorkerMessages</c> collections ignored,
+        /// wherever and whenever it is declared - so
         /// no aggregate needs <see cref="EntityTypeBuilderExtensions.IgnoreRaisedEvents{TEntity}"/>.
         /// </summary>
         /// <example>
@@ -35,7 +37,7 @@ namespace Polochon.Persistence
             return configurationBuilder;
         }
 
-        /// <summary>Ignores the raised-event collections of every entity type that has them.</summary>
+        /// <summary>Ignores the raised-event and raised-worker-message collections of every entity type that has them.</summary>
         private sealed class RaisedEventsConvention : IEntityTypeAddedConvention
         {
             public void ProcessEntityTypeAdded(IConventionEntityTypeBuilder entityTypeBuilder, IConventionContext<IConventionEntityTypeBuilder> context)
@@ -50,6 +52,11 @@ namespace Polochon.Persistence
                 if (typeof(IIntegrationEventSource).IsAssignableFrom(type))
                 {
                     _ = entityTypeBuilder.Ignore(nameof(IIntegrationEventSource.IntegrationEvents));
+                }
+
+                if (typeof(IWorkerMessageSource).IsAssignableFrom(type))
+                {
+                    _ = entityTypeBuilder.Ignore(nameof(IWorkerMessageSource.WorkerMessages));
                 }
             }
         }

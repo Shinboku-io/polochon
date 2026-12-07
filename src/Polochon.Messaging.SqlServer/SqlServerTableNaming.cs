@@ -56,7 +56,25 @@ namespace Polochon.Messaging.SqlServer
         public string ErrorTableName { get; set; } = ModelBuilderExtensions.DefaultOutboxErrorTableName;
     }
 
-    /// <summary>The name of the poison queue table - see <see cref="ModelBuilderExtensions.AddPolochonPoisonQueue"/>.</summary>
+    /// <summary>
+    /// The names of the inbox table and of its poison table - see
+    /// <see cref="ModelBuilderExtensions.AddPolochonInbox"/> - or of the worker inbox table and of its
+    /// poison table - see <see cref="ModelBuilderExtensions.AddPolochonWorkerInbox"/>.
+    /// </summary>
+    public sealed class SqlServerInboxTables : SqlServerTableNaming
+    {
+        /// <summary>The inbox table's name. Defaults to <c>InboxMessages</c> (<c>WorkerMessages</c> for a worker inbox).</summary>
+        public string TableName { get; set; } = ModelBuilderExtensions.DefaultInboxTableName;
+
+        /// <summary>The name of the inbox's poison table. Defaults to <c>PoisonMessages</c> (<c>WorkerPoisonMessages</c> for a worker inbox).</summary>
+        public string PoisonTableName { get; set; } = ModelBuilderExtensions.DefaultPoisonTableName;
+    }
+
+    /// <summary>
+    /// The name of the poison queue table when it is mapped alone - see
+    /// <see cref="ModelBuilderExtensions.AddPolochonPoisonQueue"/>. <see cref="SqlServerInboxTables"/>
+    /// names it with its inbox table.
+    /// </summary>
     public sealed class SqlServerPoisonQueueTable : SqlServerTableNaming
     {
         /// <summary>The poison queue table's name. Defaults to <c>PoisonMessages</c>.</summary>

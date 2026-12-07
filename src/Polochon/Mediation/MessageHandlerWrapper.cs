@@ -1,5 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Polochon.Abstractions.CQRS;
+using Polochon.Abstractions.Messaging;
+using Polochon.Abstractions.Results;
 
 namespace Polochon.Mediation
 {
@@ -99,21 +101,71 @@ namespace Polochon.Mediation
         /// <param name="provider">The service provider.</param>
         /// <param name="cancellationToken">The cancellation token.</param>
         /// <returns>The response.</returns>
-        public async ValueTask<TResponse> HandleAsync(
+        public ValueTask<TResponse> HandleAsync(
             IMessage<TResponse> request,
             IServiceProvider provider,
             CancellationToken cancellationToken)
         {
             var typed = (TRequest)request;
             var handler = provider.GetRequiredService<ICommandHandler<TRequest, TResponse>>();
+
+            return MessagePipeline.RunAsync(typed, () => handler.HandleAsync(typed, cancellationToken), provider, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Wrapper for worker message handlers: applies the same pipeline behaviors and validators as for a
+    /// command (see <see cref="CommandHandlerWrapper{TRequest, TResponse}"/>), then the message's one handler.
+    /// </summary>
+    /// <typeparam name="TMessage">The type of the worker message.</typeparam>
+    internal sealed class WorkerMessageHandlerWrapper<TMessage> : IMessageHandlerWrapper<CommandResult>
+        where TMessage : IWorkerMessage
+    {
+        /// <inheritdoc/>
+        public ValueTask<CommandResult> HandleAsync(
+            IMessage<CommandResult> request,
+            IServiceProvider provider,
+            CancellationToken cancellationToken)
+        {
+            var typed = (TMessage)request;
+            var handler = provider.GetRequiredService<IWorkerMessageHandler<TMessage>>();
+
+            return MessagePipeline.RunAsync(typed, () => handler.HandleAsync(typed, cancellationToken), provider, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// The pipeline commands and worker messages go through: the registered pipeline behaviors, outermost
+    /// first, then the validators, then the handler.
+    /// </summary>
+    internal static class MessagePipeline
+    {
+        /// <summary>
+        /// Runs <paramref name="handle"/> inside the pipeline behaviors and validators registered in
+        /// <paramref name="provider"/> for <typeparamref name="TRequest"/>.
+        /// </summary>
+        /// <typeparam name="TRequest">The type of the request.</typeparam>
+        /// <typeparam name="TResponse">The type of the response.</typeparam>
+        /// <param name="request">The request.</param>
+        /// <param name="handle">Calls the request's handler.</param>
+        /// <param name="provider">The service provider of the request's DI scope.</param>
+        /// <param name="cancellationToken">The cancellation token.</param>
+        /// <returns>The response.</returns>
+        public static async ValueTask<TResponse> RunAsync<TRequest, TResponse>(
+            TRequest request,
+            MessageHandlerDelegate<TResponse> handle,
+            IServiceProvider provider,
+            CancellationToken cancellationToken)
+            where TRequest : IMessage<TResponse>
+        {
             var behaviors = provider.GetServices<IPipelineBehavior<TRequest, TResponse>>();
             var validators = provider.GetServices<IMessageValidator<TRequest, TResponse>>();
 
             // Start with the handler as the innermost step
-            MessageHandlerDelegate<TResponse> pipeline = () => handler.HandleAsync(typed, cancellationToken);
+            var pipeline = handle;
 
             // Wrap validators around the handler (validators run just before the handler)
-            // Iterating in reverse means the first registered validator runs closest to the handler
+            // Iterating in reverse means the first registered validator runs first
             // A rejecting validator throws MessageValidationException, which propagates to the caller
             foreach (var validator in validators.Reverse())
             {
@@ -121,7 +173,7 @@ namespace Polochon.Mediation
                 var current = validator;
                 pipeline = async () =>
                 {
-                    await current.ValidateAsync(typed, cancellationToken);
+                    await current.ValidateAsync(request, cancellationToken);
                     return await next();
                 };
             }
@@ -132,7 +184,7 @@ namespace Polochon.Mediation
             {
                 var next = pipeline;
                 var current = behavior;
-                pipeline = () => current.HandleAsync(typed, next, cancellationToken);
+                pipeline = () => current.HandleAsync(request, next, cancellationToken);
             }
 
             return await pipeline();

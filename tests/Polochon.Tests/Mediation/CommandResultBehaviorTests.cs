@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Polochon.Abstractions.CQRS;
+using Polochon.Abstractions.Messaging;
 using Polochon.Abstractions.Results;
 using Polochon.Mediation;
 using Xunit;
@@ -102,6 +103,19 @@ namespace Polochon.Tests.Mediation
             var result = await dispatcher.SendCommandAsync(new ResultCommand { ToThrow = new InvalidOperationException("boom") });
 
             Assert.Equal(ResultCode.UnexpectedError, result.Result);
+        }
+
+        /// <summary>PoisonMessageException reports -2/VALIDATION_FAILED, with its message as the validation failure.</summary>
+        [Fact(DisplayName = "PoisonMessageException reports -2/VALIDATION_FAILED")]
+        public async Task PoisonMessageExceptionReportsValidationFailed()
+        {
+            var dispatcher = CreateDispatcher();
+
+            var result = await dispatcher.SendCommandAsync(new ResultCommand { ToThrow = new PoisonMessageException("unknown order") });
+
+            Assert.Equal(ResultCode.ValidationFailed, result.Result);
+            var error = Assert.Single(result.Errors);
+            Assert.Equal("unknown order", error.Message);
         }
 
         /// <summary>Cancellation still propagates.</summary>

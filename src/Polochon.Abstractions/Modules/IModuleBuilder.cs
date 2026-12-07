@@ -5,8 +5,8 @@ namespace Polochon.Abstractions.Modules
     /// <summary>
     /// What every module builder of <c>AddPolochon(p => ...)</c> offers: a module's declaration
     /// (<c>p.Declare&lt;TModule&gt;(...)</c>) and the configuration of a module run in this process
-    /// (<c>p.Host&lt;TModule&gt;(...)</c>). Polochon extension packages valid in both places (e.g.
-    /// <c>WithSerilog</c>, <c>WithSqlServerOutbox</c>) extend this interface.
+    /// (<c>p.Host&lt;TModule&gt;(...)</c>, <c>p.Worker&lt;TModule&gt;(...)</c>). Polochon extension packages
+    /// valid in every place (e.g. <c>WithSerilog</c>, <c>WithOpenTelemetry</c>) extend this interface.
     /// </summary>
     /// <remarks>
     /// <typeparamref name="TSelf"/> is the builder's own interface, so an extension method returns the
@@ -18,14 +18,14 @@ namespace Polochon.Abstractions.Modules
         where TSelf : IModuleBuilder<TSelf>
     {
         /// <summary>
-        /// The module this builder configures: the type given to <c>Declare</c> or <c>Host</c>.
+        /// The module this builder configures: the type given to <c>Declare</c>, <c>Host</c> or <c>Worker</c>.
         /// </summary>
         Type ModuleType { get; }
 
         /// <summary>
         /// Queues a callback that configures the module's isolated service collection, given the
         /// module and the host's root <see cref="IServiceProvider"/>. On a declaration, it runs in
-        /// every process that knows the module, hosted or as a facade; on a host, only where the
+        /// every process that knows the module, run or as a facade; on a Host or a Worker, only where the
         /// module runs, after the declaration's callbacks. Callbacks run in registration order, after
         /// the module's own <c>ConfigureAdditionalServices</c>, before its provider is built.
         /// </summary>

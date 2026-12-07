@@ -36,9 +36,9 @@ namespace Polochon.Messaging.AzureQueue.Tests
             errorQueue = new AzureQueuePoisonQueue(factory, options, NullLogger<AzureQueuePoisonQueue>.Instance);
         }
 
-        private FakeQueueClientProxy InboxQueue => factory.GetProxy(options.InboxQueueName);
+        private FakeQueueClientProxy InboxQueue => factory.GetProxy(options.InboxQueueName!);
 
-        private FakeQueueClientProxy ErrorQueue => factory.GetProxy(options.PoisonQueueName);
+        private FakeQueueClientProxy ErrorQueue => factory.GetProxy(options.PoisonQueueName!);
 
         /// <summary>A published message is read back as an equal event, and deleted once the reader moves on.</summary>
         [Fact(DisplayName = "ReadAllMessagesAsync round-trips a message and deletes it")]
@@ -175,9 +175,9 @@ namespace Polochon.Messaging.AzureQueue.Tests
             Assert.Contains(logger.Messages, x => x.Contains("Some.Newer.Type", StringComparison.Ordinal));
         }
 
-        /// <summary>An envelope naming a type that is not an integration event cannot be read: dead-lettered.</summary>
-        [Fact(DisplayName = "A message whose type is not an integration event is dead-lettered")]
-        public async Task NonIntegrationEventTypeIsDeadLettered()
+        /// <summary>An envelope naming a type that is not a queued message cannot be read: dead-lettered.</summary>
+        [Fact(DisplayName = "A message whose type is not a queued message is dead-lettered")]
+        public async Task NonQueuedMessageTypeIsDeadLettered()
         {
             var inbox = CreateInbox();
             var type = $"{typeof(Uri).FullName}, {typeof(Uri).Assembly.GetName().Name}";
@@ -522,9 +522,9 @@ namespace Polochon.Messaging.AzureQueue.Tests
             Assert.False(defaults.IncludePayloadInValidationErrors);
         }
 
-        private static async Task<List<IIntegrationEvent>> ReadAllAsync(AzureQueueInbox inbox)
+        private static async Task<List<IQueuedMessage>> ReadAllAsync(AzureQueueInbox inbox)
         {
-            var result = new List<IIntegrationEvent>();
+            var result = new List<IQueuedMessage>();
             await foreach (var message in inbox.ReadAllMessagesAsync(CancellationToken.None))
             {
                 result.Add(message);
@@ -554,7 +554,7 @@ namespace Polochon.Messaging.AzureQueue.Tests
         private static string Serialize(AzureQueueInbox inbox, IIntegrationEvent message)
         {
             var queue = new FakeQueueClientProxyFactory();
-            var scratch = new PersistentInboxOptions { QueueEndpoint = "e", InboxQueueName = "scratch" };
+            var scratch = new PersistentInboxOptions { QueueEndpoint = "e", InboxQueueName = "scratch", PoisonQueueName = "scratch-poison" };
             var serializer = new AzureQueueInbox(queue, scratch, new AzureQueuePoisonQueue(queue, scratch, NullLogger<AzureQueuePoisonQueue>.Instance), NullLogger<AzureQueueInbox>.Instance);
             serializer.PublishMessageAsync(message, CancellationToken.None).AsTask().GetAwaiter().GetResult();
             return queue.GetProxy("scratch").SentMessages[0];
@@ -593,15 +593,15 @@ namespace Polochon.Messaging.AzureQueue.Tests
         {
             public bool Rejects { get; init; }
 
-            public List<IIntegrationEvent> Received { get; } = [];
+            public List<IQueuedMessage> Received { get; } = [];
 
-            public ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
+            public ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken)
             {
                 Received.Add(message);
                 return ValueTask.CompletedTask;
             }
 
-            public MessageValidation Validate(IIntegrationEvent message)
+            public MessageValidation Validate(IQueuedMessage message)
                 => Rejects ? MessageValidation.Invalid("Older version of the event type.") : MessageValidation.Valid;
         }
 

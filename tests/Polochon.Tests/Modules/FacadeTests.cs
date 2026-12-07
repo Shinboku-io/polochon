@@ -67,8 +67,8 @@ namespace Polochon.Tests.Modules
         }
 
         /// <summary>
-        /// A facade whose "durable" inbox is in fact the in-memory one fails the host's startup,
-        /// naming the module.
+        /// A facade whose inbox is the in-memory one fails the startup of a host running the event bus,
+        /// naming the module: the events delivered there would never be read.
         /// </summary>
         [Fact(DisplayName = "An inbox facade without a durable inbox fails at startup")]
         public async Task FacadeWithoutDurableInboxFailsAtStartup()
@@ -82,7 +82,7 @@ namespace Polochon.Tests.Modules
                 () => provider.GetRequiredService<IModularModule>().InitializeAsync());
 
             Assert.Contains($"'{FacadeModule.ModuleName}'", exception.Message, StringComparison.Ordinal);
-            Assert.Contains("it is declared, but its inbox is the in-memory one", exception.Message, StringComparison.Ordinal);
+            Assert.Contains("it is a facade in this process, which runs the event bus, but its inbox is the in-memory one", exception.Message, StringComparison.Ordinal);
         }
 
         /// <summary>A command the facade's module handles fails clearly, through the host and the module alike.</summary>
@@ -181,9 +181,9 @@ namespace Polochon.Tests.Modules
         {
             public bool Fails { get; init; }
 
-            public List<IIntegrationEvent> Received { get; } = [];
+            public List<IQueuedMessage> Received { get; } = [];
 
-            public ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
+            public ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken)
             {
                 if (Fails)
                 {
@@ -194,7 +194,7 @@ namespace Polochon.Tests.Modules
                 return ValueTask.CompletedTask;
             }
 
-            public MessageValidation Validate(IIntegrationEvent message) => MessageValidation.Valid;
+            public MessageValidation Validate(IQueuedMessage message) => MessageValidation.Valid;
 
             public async IAsyncEnumerable<InboxMessage> ReceiveMessagesAsync([EnumeratorCancellation] CancellationToken cancellationToken)
             {
@@ -202,7 +202,7 @@ namespace Polochon.Tests.Modules
                 yield break;
             }
 
-            public async IAsyncEnumerable<IIntegrationEvent> ReadAllMessagesAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+            public async IAsyncEnumerable<IQueuedMessage> ReadAllMessagesAsync([EnumeratorCancellation] CancellationToken cancellationToken)
             {
                 await Task.CompletedTask;
                 yield break;
@@ -218,13 +218,13 @@ namespace Polochon.Tests.Modules
 
             public QueueMonitorCapabilities Capabilities => QueueMonitorCapabilities.None;
 
-            public ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken) => inner.PublishMessageAsync(message, cancellationToken);
+            public ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken) => inner.PublishMessageAsync(message, cancellationToken);
 
-            public MessageValidation Validate(IIntegrationEvent message) => inner.Validate(message);
+            public MessageValidation Validate(IQueuedMessage message) => inner.Validate(message);
 
             public IAsyncEnumerable<InboxMessage> ReceiveMessagesAsync(CancellationToken cancellationToken) => inner.ReceiveMessagesAsync(cancellationToken);
 
-            public IAsyncEnumerable<IIntegrationEvent> ReadAllMessagesAsync(CancellationToken cancellationToken) => inner.ReadAllMessagesAsync(cancellationToken);
+            public IAsyncEnumerable<IQueuedMessage> ReadAllMessagesAsync(CancellationToken cancellationToken) => inner.ReadAllMessagesAsync(cancellationToken);
 
             public ValueTask<long> CountAsync(CancellationToken cancellationToken) => ValueTask.FromResult(Count);
 

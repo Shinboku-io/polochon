@@ -3,7 +3,6 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 
 namespace Polochon.Messaging.SqlServer
@@ -127,7 +126,7 @@ namespace Polochon.Messaging.SqlServer
 
                 if (!IsReadable(row))
                 {
-                    return new RequeueResult(RequeueOutcome.Unreadable, $"Message '{messageId}' cannot be read back as an integration event of type '{row.MessageType}' by this process.");
+                    return new RequeueResult(RequeueOutcome.Unreadable, $"Message '{messageId}' cannot be read back as a queued message of type '{row.MessageType}' by this process.");
                 }
 
                 _ = context.Remove(row);
@@ -211,8 +210,8 @@ namespace Polochon.Messaging.SqlServer
                 var type = Type.GetType(row.MessageType, throwOnError: false);
                 return type is not null
                     && !type.IsAbstract
-                    && typeof(IIntegrationEvent).IsAssignableFrom(type)
-                    && JsonSerializer.Deserialize(row.Payload, type, serializerOptions) is IIntegrationEvent;
+                    && typeof(IQueuedMessage).IsAssignableFrom(type)
+                    && JsonSerializer.Deserialize(row.Payload, type, serializerOptions) is IQueuedMessage;
             }
             catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException or ArgumentException or IOException or BadImageFormatException)
             {

@@ -5,7 +5,7 @@ using Shop.Orders.Infrastructure;
 
 namespace Shop.Orders
 {
-    /// <summary>The orders module: learns the catalog's items from its <c>ItemRegistered</c> events, and takes orders for them.</summary>
+    /// <summary>The orders module: learns the catalog's items from its <c>ItemRegistered</c> events, takes orders for them and publishes <c>OrderPlaced</c>.</summary>
     internal sealed class OrdersModule : ModuleBase
     {
         public const string ModuleName = "orders";

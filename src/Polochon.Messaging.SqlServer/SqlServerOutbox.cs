@@ -6,7 +6,6 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 using Polochon.Persistence;
 
@@ -34,7 +33,7 @@ namespace Polochon.Messaging.SqlServer
     /// <para>
     /// <b>Never dropped.</b> A row is only marked processed once delivered, abandoned from the
     /// monitor or by the event bus, or found unreadable (invalid JSON, or a type that is not an
-    /// integration event), the last three in the same transaction as it is written to the outbox's
+    /// <see cref="IQueuedMessage"/>), the last three in the same transaction as it is written to the outbox's
     /// own error queue table (see <see cref="ErrorQueue"/>), from which it can be requeued. A row
     /// whose type this process does not know - e.g. written by a newer version - waits
     /// <see cref="SqlServerOutboxOptions.UnknownTypeRetryDelay"/> and is read again.
@@ -100,10 +99,10 @@ namespace Polochon.Messaging.SqlServer
 
         /// <inheritdoc/>
         /// <remarks>
-        /// Valid when the event's type name fits the table and resolves back to its type, and its
+        /// Valid when the message's type name fits the table and resolves back to its type, and its
         /// JSON is the same after being read back and serialized again (see <see cref="JsonRoundTrip"/>).
         /// </remarks>
-        public MessageValidation Validate(IIntegrationEvent message)
+        public MessageValidation Validate(IQueuedMessage message)
         {
             ArgumentNullException.ThrowIfNull(message);
 
@@ -118,7 +117,7 @@ namespace Polochon.Messaging.SqlServer
 
         /// <inheritdoc/>
         /// <exception cref="InvalidOperationException"><paramref name="context"/> is not a <typeparamref name="TContext"/>, or its model does not map the outbox table.</exception>
-        public void AddToContext(DbContext context, IReadOnlyCollection<IIntegrationEvent> messages)
+        public void AddToContext(DbContext context, IReadOnlyCollection<IQueuedMessage> messages)
         {
             ArgumentNullException.ThrowIfNull(context);
             ArgumentNullException.ThrowIfNull(messages);
@@ -128,7 +127,7 @@ namespace Polochon.Messaging.SqlServer
                 // The relay only reads TContext's table: rows added to another context's table
                 // would be committed and then never delivered.
                 throw new InvalidOperationException(
-                    $"This module's outbox is stored in {typeof(TContext).Name}, but the unit of work committing these integration events uses {context.GetType().Name}.");
+                    $"This module's outbox is stored in {typeof(TContext).Name}, but the unit of work committing these messages uses {context.GetType().Name}.");
             }
 
             OutboxSql.EnsureMapped(context);
@@ -145,22 +144,23 @@ namespace Polochon.Messaging.SqlServer
 
         /// <summary>
         /// Stores <paramref name="message"/> in the outbox table right away, in a transaction of
-        /// its own, once <see cref="Validate"/> accepts it. Prefer raising the event on an aggregate
-        /// committed through a <see cref="UnitOfWork{TContext}"/>: only then is it saved atomically
-        /// with the change that raised it.
+        /// its own, once <see cref="Validate"/> accepts it. For an integration event, prefer raising
+        /// it on an aggregate committed through a <see cref="UnitOfWork{TContext}"/>: only then is it
+        /// saved atomically with the change that raised it.
         /// </summary>
-        /// <param name="message">The integration event to store.</param>
+        /// <param name="message">The message to store.</param>
         /// <param name="cancellationToken">The cancellation token.</param>
-        /// <returns>A task that completes once the event is stored.</returns>
-        /// <exception cref="InvalidIntegrationEventException">The outbox cannot store the event.</exception>
-        public async ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
+        /// <returns>A task that completes once the message is stored.</returns>
+        /// <exception cref="InvalidIntegrationEventException">The outbox cannot store <paramref name="message"/>, an integration event.</exception>
+        /// <exception cref="ArgumentException">The outbox cannot store <paramref name="message"/>, a message of another kind.</exception>
+        public async ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(message);
 
             var validation = Validate(message);
             if (!validation.IsValid)
             {
-                throw new InvalidIntegrationEventException(message, validation);
+                throw InvalidQueuedMessage.For(message, validation, "outbox");
             }
 
             await using var scope = scopeFactory.CreateAsyncScope();
@@ -484,7 +484,7 @@ namespace Polochon.Messaging.SqlServer
             return rows;
         }
 
-        private OutboxRecord CreateRecord(IIntegrationEvent message)
+        private OutboxRecord CreateRecord(IQueuedMessage message)
         {
             ArgumentNullException.ThrowIfNull(message);
 
@@ -493,7 +493,7 @@ namespace Polochon.Messaging.SqlServer
             if (typeName.Length > ModelBuilderExtensions.MaxMessageTypeLength)
             {
                 throw new InvalidOperationException(
-                    $"The integration event type name '{typeName}' is longer than the {ModelBuilderExtensions.MaxMessageTypeLength} characters the outbox can store.");
+                    $"The message type name '{typeName}' is longer than the {ModelBuilderExtensions.MaxMessageTypeLength} characters the outbox can store.");
             }
 
             return new OutboxRecord
@@ -523,12 +523,12 @@ namespace Polochon.Messaging.SqlServer
                 return null;
             }
 
-            IIntegrationEvent? message;
+            IQueuedMessage? message;
             Exception? readError = null;
             try
             {
                 var type = Type.GetType(row.MessageType, throwOnError: true)!;
-                message = JsonSerializer.Deserialize(row.Payload, type, serializerOptions) as IIntegrationEvent;
+                message = JsonSerializer.Deserialize(row.Payload, type, serializerOptions) as IQueuedMessage;
             }
             catch (Exception ex)
             {
@@ -538,7 +538,7 @@ namespace Polochon.Messaging.SqlServer
 
             if (message is null)
             {
-                var reason = readError ?? new InvalidOperationException($"Outbox message type '{row.MessageType}' is not an integration event.");
+                var reason = readError ?? new InvalidOperationException($"Outbox message type '{row.MessageType}' is not a queued message ({nameof(IQueuedMessage)}).");
                 await DeadLetterUnreadableAsync(context, sql, row, leaseId, reason);
                 return null;
             }

@@ -7,7 +7,7 @@ namespace Polochon.Telemetry
 {
     /// <summary>
     /// Provides Polochon's default telemetry: a module's instruments, and tracing plus metrics of
-    /// every command and query it handles. Exporter-agnostic - an exporter (e.g. OpenTelemetry) is
+    /// every command, query and worker message it handles. Exporter-agnostic - an exporter (e.g. OpenTelemetry) is
     /// configured once on the host and collects every module's telemetry by name.
     /// </summary>
     public static class ServiceRegister
@@ -15,7 +15,7 @@ namespace Polochon.Telemetry
         /// <summary>
         /// Registers the module's <see cref="IModuleTelemetry"/> (activity source and meter named
         /// <c>Polochon.Modules.{moduleName}</c>) and the pipeline behavior tracing and timing every
-        /// command and query. Called automatically by <c>ModuleBase</c>, first, so the behavior runs
+        /// command, query and worker message. Called automatically by <c>ModuleBase</c>, first, so the behavior runs
         /// outermost.
         /// </summary>
         /// <param name="services">The module's service collection.</param>

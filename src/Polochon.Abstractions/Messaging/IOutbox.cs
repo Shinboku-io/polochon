@@ -1,28 +1,27 @@
-using Polochon.Abstractions.Domain;
-
 namespace Polochon.Abstractions.Messaging
 {
     /// <summary>
-    /// Write side of a module's outbox: where the module's integration events are published.
+    /// Write side of a module's outbox: where the module's integration events, and other queued
+    /// messages, are published.
     /// Depend on this - not <see cref="IOutboxReader"/> or <see cref="IOutbox"/> - from code that
     /// only publishes.
     /// </summary>
     public interface IOutboxWriter
     {
-        /// <summary>Stores an integration event, readable at once by <see cref="IOutboxReader.ReadPendingMessagesAsync"/>.</summary>
-        /// <param name="message">The integration event to publish. Integration events are immutable records, and handled idempotently.</param>
+        /// <summary>Stores a message, readable at once by <see cref="IOutboxReader.ReadPendingMessagesAsync"/>.</summary>
+        /// <param name="message">The message to publish, e.g. an integration event. Queued messages are immutable records, and handled idempotently.</param>
         /// <param name="cancellationToken">The cancellation token.</param>
-        /// <returns>A task that completes once the event is stored.</returns>
-        ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken);
+        /// <returns>A task that completes once the message is stored.</returns>
+        ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken);
 
         /// <summary>
         /// Whether this outbox can store <paramref name="message"/> and read it back unchanged. A
         /// unit of work checks every event it raised before committing, and throws an
         /// <see cref="InvalidIntegrationEventException"/> - saving nothing - for one that is not.
         /// </summary>
-        /// <param name="message">The integration event to check.</param>
-        /// <returns>The outcome; never throws for an invalid event.</returns>
-        MessageValidation Validate(IIntegrationEvent message);
+        /// <param name="message">The message to check.</param>
+        /// <returns>The outcome; never throws for an invalid message.</returns>
+        MessageValidation Validate(IQueuedMessage message);
     }
 
     /// <summary>

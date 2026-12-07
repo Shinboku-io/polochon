@@ -1,6 +1,6 @@
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
-using Polochon.Abstractions.Domain;
+using Polochon.Abstractions.CQRS;
 using Polochon.Abstractions.Messaging;
 using Polochon.Messaging.AzureQueue.Proxy;
 
@@ -21,6 +21,7 @@ namespace Polochon.Messaging.AzureQueue
     {
         private readonly IQueueClientProxyFactory queueClientProxy;
         private readonly PersistentInboxOptions options;
+        private readonly string poisonQueueName;
         private readonly ILogger<AzureQueuePoisonQueue> logger;
         private readonly JsonSerializerOptions jsonOptions = AzureQueueMonitoring.CreateJsonOptions();
 
@@ -31,6 +32,7 @@ namespace Polochon.Messaging.AzureQueue
         /// <param name="options">The queue endpoint and the poison queue's name.</param>
         /// <param name="logger">Logger, resolved through the standard Microsoft.Extensions.Logging pipeline.</param>
         /// <exception cref="ArgumentNullException">An argument is <c>null</c>.</exception>
+        /// <exception cref="ArgumentException"><see cref="PersistentInboxOptions.PoisonQueueName"/> is not set: only <c>WithAzureQueueInbox</c> names it after the module.</exception>
         public AzureQueuePoisonQueue(IQueueClientProxyFactory queueClientProxy, PersistentInboxOptions options, ILogger<AzureQueuePoisonQueue> logger)
         {
             ArgumentNullException.ThrowIfNull(queueClientProxy);
@@ -39,17 +41,19 @@ namespace Polochon.Messaging.AzureQueue
 
             this.queueClientProxy = queueClientProxy;
             this.options = options;
+            poisonQueueName = options.PoisonQueueName
+                ?? throw new ArgumentException("PoisonQueueName must be set to create an AzureQueuePoisonQueue directly: only WithAzureQueueInbox names it after the module.", nameof(options));
             this.logger = logger;
         }
 
         /// <inheritdoc/>
         public QueueMonitorCapabilities Capabilities => QueueMonitorCapabilities.None;
 
-        private IQueueClientProxy Queue => queueClientProxy.GetProxy(options.QueueEndpoint, options.PoisonQueueName);
+        private IQueueClientProxy Queue => queueClientProxy.GetProxy(options.QueueEndpoint, poisonQueueName);
 
         /// <inheritdoc/>
         /// <exception cref="Exception">The poison queue could not be written to.</exception>
-        public async ValueTask PublishFailedMessageAsync(IIntegrationEvent message, Exception exception, CancellationToken cancellationToken)
+        public async ValueTask PublishFailedMessageAsync(IQueuedMessage message, Exception exception, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(message);
             ArgumentNullException.ThrowIfNull(exception);
@@ -61,7 +65,7 @@ namespace Polochon.Messaging.AzureQueue
                     MessageType = JsonRoundTrip.TypeName(type),
                     Payload = JsonSerializer.Serialize(message, type, jsonOptions),
                     Error = exception.ToString(),
-                    SourceMessageId = message.Id.ToString(),
+                    SourceMessageId = (message as INotification)?.Id.ToString(),
                 },
                 cancellationToken);
         }
@@ -153,7 +157,7 @@ namespace Polochon.Messaging.AzureQueue
                 var envelope = TryRead(taken.Body.ToString());
                 if (envelope is null || Rebuild(envelope) is not { } message)
                 {
-                    return new RequeueResult(RequeueOutcome.Unreadable, $"Message '{messageId}' cannot be read back as an integration event of type '{envelope?.MessageType ?? "unknown"}' by this process.");
+                    return new RequeueResult(RequeueOutcome.Unreadable, $"Message '{messageId}' cannot be read back as a queued message of type '{envelope?.MessageType ?? "unknown"}' by this process.");
                 }
 
                 var validation = inbox.Validate(message);
@@ -174,22 +178,22 @@ namespace Polochon.Messaging.AzureQueue
             }
 
             _ = await queue.DeleteMessageAsync(taken.MessageId, taken.PopReceipt, cancellationToken);
-            logger.LogInformation("Message {MessageId} requeued from poison queue {PoisonQueueName}", messageId, options.PoisonQueueName);
+            logger.LogInformation("Message {MessageId} requeued from poison queue {PoisonQueueName}", messageId, poisonQueueName);
 
             return RequeueResult.Requeued;
         }
 
-        private IIntegrationEvent? Rebuild(ErrorMessageEnvelope envelope)
+        private IQueuedMessage? Rebuild(ErrorMessageEnvelope envelope)
         {
             var type = Type.GetType(envelope.MessageType, throwOnError: false);
-            if (type is null || type.IsAbstract || !typeof(IIntegrationEvent).IsAssignableFrom(type) || string.IsNullOrEmpty(envelope.Payload))
+            if (type is null || type.IsAbstract || !typeof(IQueuedMessage).IsAssignableFrom(type) || string.IsNullOrEmpty(envelope.Payload))
             {
                 return null;
             }
 
             try
             {
-                return JsonSerializer.Deserialize(envelope.Payload, type, jsonOptions) as IIntegrationEvent;
+                return JsonSerializer.Deserialize(envelope.Payload, type, jsonOptions) as IQueuedMessage;
             }
             catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException or ArgumentException)
             {
@@ -206,11 +210,11 @@ namespace Polochon.Messaging.AzureQueue
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Poison queue {PoisonQueueName} failed for message type {MessageType}: the message stays where it is", options.PoisonQueueName, envelope.MessageType);
+                logger.LogError(ex, "Poison queue {PoisonQueueName} failed for message type {MessageType}: the message stays where it is", poisonQueueName, envelope.MessageType);
                 throw;
             }
 
-            logger.LogError("Message {MessageType} moved to poison queue {PoisonQueueName}: {Error}", envelope.MessageType, options.PoisonQueueName, envelope.Error);
+            logger.LogError("Message {MessageType} moved to poison queue {PoisonQueueName}: {Error}", envelope.MessageType, poisonQueueName, envelope.Error);
         }
 
         private ErrorMessageEnvelope? TryRead(string body)

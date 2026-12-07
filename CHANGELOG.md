@@ -6,6 +6,264 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-07
+
+Minor release, with breaking changes: a process runs each module it knows as a **Host** (its commands,
+queries and inbox, read by a message pump that is now on by default) or as a **Worker** (its worker inbox
+only), or knows it as a facade. Worker messages let a module send itself work that only its Worker, with
+the rights it needs, may do. A declaration takes any queues, in memory unless declared; SQL Server now
+offers the inbox pair too, and a module may declare a durable worker inbox pair. Azure Storage queue names
+and SQL Server schemas default to the module's name, and no two modules share a queue. Each module logs
+one startup line saying how the process runs it. Read [Migrating from 0.9](#migrating-from-09): contexts
+without a default schema need a migration, and Azure poison queues change name.
+
+### Added
+
+- **Workers** (`p.Worker<TModule>(w => ...)`, `IWorkerModuleBuilder`): a process runs a module as a Host
+  or as a Worker, which processes the module's worker inbox only, never its inbox. A Worker builds the
+  module fully, plus `ModuleBase.ConfigureWorkerServices` (a new protected virtual hook) and the module's
+  worker message handlers and their validators, which no Host registers. By default it drains once:
+  `host.RunWorkerAsync()` starts the host, drains the worker inbox of every Worker, relays once when the
+  host runs the event bus, stops it, and returns an exit code (`0` every message handled, `1` a message
+  failed or a queue could not be used, `2` it could not run or no module runs as a Worker draining once).
+  `services.DrainWorkersAsync()` drains from a running host and returns each module's `InboxDrainResult`.
+  `w.WithContinuousProcessing(options?)` processes the worker inbox until the process stops instead, and
+  drains then leave it alone. The Worker builder also offers `WithOptions`, `WithFeatureManagement`,
+  `WithQueueAdministration` and `ConfigureModule`. `ModuleBase.IsWorker` says whether a module runs as a
+  Worker.
+- **Worker inbox pair**, declared by `m.WithWorker(w => ...)` (`IWorkerDeclaration`,
+  `IDurableWorkerDeclaration`): always durable, which the builder enforces. `w.WithAzureQueueInbox(options)`
+  uses the queues `{module}-worker` and `{module}-worker-poison` unless named in the options;
+  `w.WithSqlServerInbox<TContext>(options?)` the tables `WorkerMessages` and `WorkerPoisonMessages`, mapped
+  by `modelBuilder.AddPolochonWorkerInbox(o => ...)` (record types `WorkerInboxRecord` and
+  `WorkerPoisonRecord`); `w.WithDurableInbox(...)` a worker inbox of your own, its poison queue registered
+  through `w.ConfigureInfrastructure(...)`. In the module's container, the pair is keyed services
+  (`PolochonQueueKeys.Worker`) of `IInbox`, `IInboxWriter`, `IInboxReader`, `IInboxMonitor`, `IPoisonQueue`
+  and `IPoisonQueueMonitor`.
+- **Worker messages** (`Polochon.Abstractions.Messaging`): `IWorkerMessage`, a message a module sends itself
+  through its outbox to its own worker inbox, and `IWorkerMessageHandler<TMessage>`, which handles it in a
+  Worker and returns a `CommandResult`. `IWorkerMessage` is an `IQueuedMessage` and an
+  `IMessage<CommandResult>`, not an `IIntegrationEvent` nor an `ICommand`: no dispatcher sends it, only the
+  module's Worker runs it, and no other module ever receives it.
+  - **Sending.** From an entity, `Entity<TIdentifier>.AddWorkerMessage` (`IWorkerMessageSource`), saved by
+    the unit of work in the commit's transaction; at once, with `IWorkerMessageSender.SendAsync`
+    (registered in every module); or from an integration event, with
+    `IntegrationEventToWorkerMessageHandler<TEvent, TMessage>`. The module must declare a worker inbox and
+    handle the message's type: otherwise `InvalidWorkerMessageException` is thrown, and a commit saves
+    nothing.
+  - **Handling.** A Worker runs each worker message through the module's message pipeline, as a command,
+    in a DI scope of its own, as the system identity: the kernel's behaviors (telemetry, tagged
+    `polochon.message.kind=worker_message`; `CommandResultBehavior`, which reports an exception as
+    `UNEXPECTED_ERROR` and logs it; user identity), the module's `IPipelineBehavior<TRequest, TResponse>`s
+    and `IMessageValidator<TRequest, TResponse>`s, then its handler. A worker message type has exactly one
+    handler in its module: a module with several fails when it starts, in every mode.
+  - **Settlement.** Success completes the message. A validator's `MessageValidationException` (whatever its
+    code), a `PoisonMessageException`, a failed result that is a validation failure
+    (`IntegrationEventHandlingException.IsValidationFailure`) or an unreadable message moves it to the
+    worker poison queue. Any other failed result or exception leaves it in the worker inbox, retried later;
+    several failures in a row stop the drain. A failed result is reported as a
+    `WorkerMessageHandlingException` (its `Result`, and `IsPoison`, which `PoisonMessageException.IsPoison`
+    honours) in the poison queue and in `InboxDrainResult.Error`.
+- The event bus relays a worker message to the worker inbox of the module whose outbox holds it, kept in
+  the message's destinations as `{module}#worker` (`EventBus.WorkerDestinationSuffix`,
+  `EventBus.WorkerDestination`). Retries, the outbox error queue and requeueing work as for events. A
+  facade relays them too.
+- `ModuleQueue.WorkerInbox` and `ModuleQueue.WorkerPoisonQueue`: queue administration statistics report the
+  worker pair when it is declared (`ModuleQueueStatistics.WorkerInbox`, `WorkerPoisonQueue`, `null`
+  otherwise), and peek, abandon, delete, requeue and purge take the worker queues. A message requeued from
+  the worker poison queue goes back to the worker inbox.
+- `UnitOfWork<TContext>` has a constructor taking the module's `IWorkerMessageSender`, to save the worker
+  messages its entities raise. `AddPolochonConventions` (and `IgnoreRaisedEvents`) ignore an entity's
+  `WorkerMessages`.
+- **SQL Server inbox pair** (`Polochon.Messaging.SqlServer`): `SqlServerInbox<TContext>` and its poison
+  queue, `SqlServerPoisonQueue<TContext>`, two tables of the module's own `DbContext`. It behaves like the
+  Azure Storage Queue inbox: rows are leased in batches (`UPDLOCK, READPAST`) in insertion order, their
+  lease renewed while they are handled; completed rows are deleted; a failed message is hidden for
+  `RetryDelay` (30 minutes) and retried, keeping its place, never dead-lettered; an invalid one is moved to
+  the poison table in one statement; a row of a type this process does not know stays and is retried; an
+  unreadable row goes to the poison table as found. Its monitor supports every capability; abandoning
+  refuses a message being handled. Options: `SqlServerInboxOptions`, checked at registration.
+  - `m.WithSqlServerInbox<TContext>()` declares the SQL Server inbox pair, and
+    `m.WithSqlServerQueues<TContext>()` both SQL Server pairs (inbox and outbox). A local module takes both
+    on its host builder.
+  - `modelBuilder.AddPolochonInbox(o => ...)` maps the inbox table (`InboxMessages`) and its poison table
+    (`PoisonMessages`), with the same naming options as the outbox (`SqlServerInboxTables`), and
+    `modelBuilder.AddPolochonQueues()` both pairs with their default names. A missing mapping fails the
+    module's startup, saying how to fix it.
+  - `InboxRecordBase` and `PoisonRecordBase`: the columns of an inbox table and of a poison table, so one
+    context can map several inbox pairs, each with its own record types (`InboxRecord`, `PoisonRecord`).
+- `IQueuedMessage` (`Polochon.Abstractions.Messaging`): what a module's queues carry, stored by its type name
+  and JSON payload. `IIntegrationEvent` and `IWorkerMessage` extend it.
+- `ModuleNames.ToKebabCase` and `ModuleNames.ToSnakeCase` (`Polochon.Abstractions`): the names infrastructure
+  derives from a module's name (`OrderHistory` → `order-history`, `order_history`).
+- `UsePolochonModule(moduleName)` on a `DbContextOptionsBuilder` (`Polochon.Persistence.SqlServer`): ties a
+  context to its module, for its default schema. Call it in the context's design-time factory.
+- `QueueLocation` (`Polochon.Abstractions`): where one of a module's durable queues lives. Queue
+  implementations register one per queue in the module's services. The Azure Storage queues report their
+  account and name, the SQL Server queues (outbox pair included) their server, database, schema and table,
+  never a credential.
+- **No queue is shared.** At startup, the host fails when two modules, or two pairs of one module (e.g. its
+  inbox and its worker inbox), report the same queue (same technology and address), naming the queue and
+  the modules. A shared inbox gave each module the other's messages, and a shared poison queue requeued one
+  module's messages into the other's inbox. The same names in two databases or two accounts are not shared.
+- **One startup line per module.** Once every module has started, the host logs one structured line per
+  module (Information) saying how it runs the module (`Host (inbox pump on)`, `Host (inbox pump off,
+  drained on request)`, `Worker (worker inbox drained on request)`, `Worker (worker inbox processed
+  continuously)` or `facade`); where each of its queue pairs is, from the `QueueLocation`s its queues
+  report, `memory` for the in-memory ones, or the queue's type name when it reports none; and who relays its
+  outbox (`relayed here` where the event bus runs, `relayed by another process` otherwise), e.g.
+  `Module orders: Host (inbox pump on); outbox SQL Server sql01/shop/orders.OutboxMessages (errors sql01/shop/orders.OutboxErrors), relayed by another process; inbox Azure Storage Queue acct.queue.core.windows.net/orders-inbox (poison acct.queue.core.windows.net/orders-poison)`.
+  Fields: `Module`, `Mode`, `Outbox`, `Relay`, `Inbox`, `WorkerInbox`.
+- **Startup checks.** A facade or a Worker whose inbox is the in-memory one fails in a process running the
+  event bus (nothing would read what it delivers there); a Worker, like a Host, fails in a process without
+  the event bus when its outbox is the in-memory one; a worker inbox or worker poison queue that is an
+  in-memory one fails; a local module with worker message handlers fails (it has no worker inbox); and
+  `AddPolochon` refuses a Worker whose module declares no worker inbox.
+- **Samples.** A notifications module, whose Host maps the orders module's new `OrderPlaced` event to a
+  worker message and whose Worker sends the order confirmation with a sender only Workers register. It
+  keeps both its queue pairs in SQL Server, in its default schema, and its worker inbox pair in Azure Storage
+  Queues. The Microservices sample hosts it in `Shop.Orders.Api`; the new Worker sample
+  (`samples/Worker`) runs its Worker job. The ConsoleDrain sample is removed.
+
+### Changed (breaking)
+
+- **A Host processes its inbox by default** (`Polochon`). Every module run with `p.Host<TModule>()` gets a
+  message pump on its inbox; `h.WithoutInboxProcessing()` turns it off, and
+  `h.WithInboxProcessing(InboxProcessingOptions)` tunes it. `WithAutoInboxProcessing` (both overloads),
+  `InboxProcessingMode` and `InboxProcessingOptions.Mode` are removed: the pump reads the inbox when it
+  starts, when this process delivers to it, and, for a durable inbox, on `Clock`; an in-memory inbox is
+  not polled, only read once idle for `IdleSweep`, now a `TimeSpan` defaulting to 1 minute (it was
+  optional, off by default). `DrainInboxAsync<TModule>` refuses a Host whose pump is on (and a Worker),
+  `DrainInboxesAsync` drains the Hosts whose pump is off, and `RunInboxDrainAsync` returns `2` when no
+  module is hosted with its pump off. `ModuleBase.ProcessInboxAsync` refuses a Worker.
+- **Memory unless declared.** `p.Declare<TModule>(m => ...)` takes any declaration, or none
+  (`p.Declare<TModule>()`): a queue pair it does not choose is the in-memory one. `IModuleInboxChoice` and
+  `IDurableModuleDeclaration` are replaced by `IModuleDeclaration`, which has their members
+  (`ConfigureInfrastructure`, `WithDurableInbox`) and `WithWorker`; every extension method on them
+  (`WithAzureQueueInbox`, `WithSqlServerInbox`, `WithSqlServerQueues`, `WithSqlServerOutbox`,
+  `WithSqlServer`, `WithQueueAdministration`) now extends `IModuleDeclaration` and returns it. The startup
+  check refusing a declared module with an in-memory inbox is removed (see the facade check in Added); a
+  declared module whose inbox is durable still fails with the in-memory poison queue.
+- One process runs a module in one way: `Host<T>` and `Worker<T>` of the same module throw.
+- `IModularModule` gains `WorkerInbox` and `CanHandleWorkerMessage`: a custom implementation must add them.
+- **Azure Storage queues are named after their module by default** (`Polochon.Messaging.AzureQueue`).
+  `PersistentInboxOptions.InboxQueueName` is no longer required, and `PoisonQueueName` no longer defaults
+  to `error-queue`: left `null`, they become `{module}-inbox` and `{module}-poison`, the module's name in
+  kebab-case (`order-history-inbox`). Explicit names are kept. Names are checked against Azure's rules when
+  the module starts. `WithAzureQueueInbox` no longer uses the options instance itself, but a copy for each
+  module, so one instance holding only `QueueEndpoint` can serve every module.
+  `AzureQueueInbox` and `AzureQueuePoisonQueue`, when created directly, need their queue's name set.
+- **A module's default SQL schema is its name in snake_case** (`Polochon.Persistence.SqlServer`). A context
+  registered with `WithSqlServer` gets `order_history` as its default schema for a module named
+  `OrderHistory`, its tables and Polochon's queue tables alike, unless its `OnModelCreating` calls
+  `HasDefaultSchema`. EF Core's migrations history table is not affected: it stays unqualified, in the
+  database user's default schema, unless `MigrationsHistoryTable` names its schema. Two modules sharing a context type each get their own
+  model. When a module starts, it fails if its context's migrations put a table in another schema than its
+  model does, saying how to fix it. `Polochon.Persistence.SqlServer` now depends on `Polochon`, for that
+  check.
+- **The queue contracts take `IQueuedMessage`, not `IIntegrationEvent`** (`Polochon.Abstractions`,
+  `Polochon`). `IOutboxWriter.PublishMessageAsync` and `Validate`, `IInboxWriter.PublishMessageAsync` and
+  `Validate`, `IInboxReader.ReadAllMessagesAsync` (now `IAsyncEnumerable<IQueuedMessage>`),
+  `IPoisonQueue.PublishFailedMessageAsync`, `OutboxMessage.Message` and `InboxMessage.Message` with their
+  constructors, and `ITransactionalOutboxWriter.AddToContext`. So do `AzureQueueInbox`'s protected
+  `Deserialize`, `CreateEnvelope` and `Serialize`. A custom queue implementation (e.g. one given to
+  `WithDurableInbox`) must change its signatures. Integration events are `IQueuedMessage`s, so code
+  passing events compiles unchanged; code reading `Message` or `ReadAllMessagesAsync` as an
+  `IIntegrationEvent` needs a cast. The stored format is unchanged: the kind follows from the type name.
+- A queue reads back any `IQueuedMessage`: a stored type that is not one is unreadable, and dead-lettered
+  as before ("not a queued message" instead of "not an integration event"). The event bus relays
+  integration events and worker messages: an outbox message of another kind is moved to the outbox error
+  queue ("No route for queued messages of kind ..."). An inbox handles integration events only, and a
+  worker inbox worker messages only: a message of another kind is moved to its poison queue ("No handler
+  for queued messages of kind ..."). The SQL Server queues' `PublishMessageAsync` still throws
+  `InvalidIntegrationEventException` for an integration event they cannot store, and an `ArgumentException`
+  for a message of another kind they cannot store.
+- The startup log's "not processed automatically" line is replaced by the line per module (see Added): a
+  log query on the old text must change.
+
+### Changed
+
+- `SqlServerPoisonQueue<TContext>` and `PoisonRecord` are no longer kept only to drain old rows: they are
+  the SQL Server inbox's poison queue. `AddPolochonPoisonQueue` still maps the poison table alone, only for
+  a module keeping an inbox of another technology to drain the rows a SQL Server poison queue wrote up to
+  0.9.0; `AddPolochonInbox` maps it with the inbox table (do not call both).
+- The SQL Server outbox builds its statements once per model rather than per context type, so two modules
+  sharing a context type, each with its own default schema, each use their own tables.
+- The SQL Server table mapping check skips a context that cannot be created at startup (e.g. a connection
+  string resolved per request), instead of failing the module.
+- `CommandResultBehavior` lets a worker message's `PoisonMessageException` and `MessageValidationException`
+  through, so the Worker moves it to the poison queue. For commands and queries, a `MessageValidationException`
+  behaves as before, and a `PoisonMessageException` reports `VALIDATION_FAILED` (see Fixed).
+  `PolochonTelemetry` documents the new `worker_message` kind.
+- `InboxMessage.RetryLaterAsync` documents that the order in which a retried message comes back depends on
+  the inbox: the in-memory inbox moves it to the end of its queue, the SQL Server inbox keeps its place,
+  Azure Storage Queues guarantee no order.
+
+### Fixed
+
+- A command handler throwing a `PoisonMessageException` was reported as `UNEXPECTED_ERROR`, so an integration
+  event mapped to that command (`IntegrationEventToCommandHandler`) stayed in the inbox and was retried
+  forever. `CommandResultBehavior` now reports it as `VALIDATION_FAILED`, with the exception's message as the
+  one validation failure: by default, the event goes to the inbox's poison queue. A caller sending the
+  command directly gets `VALIDATION_FAILED` too.
+- A unit of work's `RollbackAsync` also discards the integration events collected by a commit that failed,
+  so a later commit no longer publishes them.
+
+### Migrating from 0.9
+
+Follow these steps in order. Deploy the processes running the event bus first, as usual.
+
+1. **Registration.** Code naming `IModuleInboxChoice` or `IDurableModuleDeclaration` (e.g. a helper taking
+   a declaration) names `IModuleDeclaration` instead. A declaration no longer has to choose a durable
+   inbox: check that every module other processes deliver to still declares one, since a facade with the
+   in-memory inbox now fails at startup where the event bus runs. A custom `IModularModule` adds
+   `WorkerInbox` and `CanHandleWorkerMessage`.
+2. **The inbox pump is on by default.** Remove `WithAutoInboxProcessing(...)`: every `p.Host<T>()` now
+   processes its module's inbox. An `InboxProcessingOptions { Mode = InProcess }` is the default behaviour
+   for an in-memory inbox; for a durable one, keep its `Clock` in
+   `h.WithInboxProcessing(new InboxProcessingOptions { Clock = ... })`. `IdleSweep` is now a `TimeSpan`.
+3. **Hosts that must not process their inbox.** A host serving requests while another process handles the
+   module's events, and a drain job calling `RunInboxDrainAsync`, add `h.WithoutInboxProcessing()`.
+   Without it, the first becomes a reader of the inbox, with whatever rights it has, and the job exits with
+   `2`. Where the job exists only to keep secured work away from the web hosts, consider a Worker instead
+   (step 9): the inbox stays with the Hosts, and only the secured work moves.
+4. **Azure Storage queue names.** `InboxQueueName` may now be left unset (`{module}-inbox`). A module that
+   relied on the `error-queue` default for `PoisonQueueName` now uses `{module}-poison`. Polochon never
+   creates queues: create it, then move what `error-queue` holds to the poison queue of the module each
+   message belongs to. To keep `error-queue` instead, set `PoisonQueueName = "error-queue"`: possible for one
+   module only, since two modules can no longer share a queue. Check that every queue name is unique and
+   valid (3 to 63 lowercase letters, digits and single dashes), or the module fails at startup.
+5. **SQL Server schemas.** A context registered with `WithSqlServer` and no `HasDefaultSchema` used `dbo`:
+   it now uses the module's schema, and the module fails to start until its migrations agree. A context
+   that calls `HasDefaultSchema` is unaffected. Choose one:
+   - keep `dbo`: add `modelBuilder.HasDefaultSchema("dbo")` to `OnModelCreating`. No migration;
+   - move to the module's schema: add `UsePolochonModule(moduleName)` to the context's design-time factory
+     (`IDesignTimeDbContextFactory`), then add a migration, which creates the schema and moves every table
+     to it, Polochon's queue tables included. Check it renames the tables rather than dropping and
+     recreating them. EF Core's history table (`__EFMigrationsHistory`) does not move: it stays in the
+     database user's default schema, so the migrations already applied are still found.
+6. **SQL Server inbox (optional).** To keep a module's inbox in its database instead of Azure Storage
+   Queues: map it (`AddPolochonInbox()`, or `AddPolochonQueues()` for both pairs), add a migration, and
+   declare `WithSqlServerInbox<TContext>()` (or `WithSqlServerQueues<TContext>()`) instead of
+   `WithAzureQueueInbox`. Drain the Azure inbox first, or requeue its messages. A module that kept
+   `AddPolochonPoisonQueue()` to drain 0.9.0 rows replaces it with `AddPolochonInbox()`, whose poison table
+   is the same: do not call both.
+7. **Custom queues.** An outbox, inbox or poison queue of your own (e.g. given to `WithDurableInbox`) takes
+   `IQueuedMessage` where it took `IIntegrationEvent`, and reads back any `IQueuedMessage` type; the event
+   id it read as `message.Id` is now `(message as INotification)?.Id`, since a queued message need not have
+   one. An `AzureQueueInbox` or `AzureQueuePoisonQueue` created directly needs its queue's name set.
+8. **Logs and dashboards.** A log query on the 0.9 "not processed automatically" line uses the new startup
+   line (`Module`, `Mode`, `Outbox`, `Relay`, `Inbox`, `WorkerInbox`). Check each process's lines after the
+   upgrade: every inbox should be processed by some process, and every outbox relayed by one.
+9. **Worker messages are opt-in.** Nothing changes until a module declares a worker inbox. To adopt them:
+   declare one (`m.WithWorker(w => ...)`) and provision its queues or tables; add the module's
+   `IWorkerMessage` types and their `IWorkerMessageHandler<T>` (and validators); register the services only
+   a Worker may have in `ConfigureWorkerServices`; send the messages (`AddWorkerMessage` from entities, with
+   the `UnitOfWork<TContext>` constructor taking `IWorkerMessageSender`; `IWorkerMessageSender`;
+   `IntegrationEventToWorkerMessageHandler<TEvent, TMessage>`); and run the module with `p.Worker<T>()` in a
+   job ending with `return await host.RunWorkerAsync();`. Deploy the processes relaying the module's outbox
+   first, so they know its worker inbox.
+
 ## [0.9.1] - 2026-12-05
 
 Patch release, fixing a design error in 0.9.0: a module's inbox and its poison queue are a pair, like

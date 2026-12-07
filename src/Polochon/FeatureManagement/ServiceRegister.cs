@@ -83,7 +83,38 @@ namespace Polochon.FeatureManagement
             ArgumentNullException.ThrowIfNull(builder);
             ArgumentNullException.ThrowIfNull(configureFeatureManagement);
 
-            return builder.ConfigureModule((services, module, hostServices) =>
+            return builder.ConfigureModule(FeatureManagementRegistration(configureFeatureManagement));
+        }
+
+        /// <summary>
+        /// Adds Microsoft.FeatureManagement to the isolated container of a module run as a Worker - see
+        /// <see cref="WithFeatureManagement(IHostedModuleBuilder)"/>.
+        /// </summary>
+        /// <param name="builder">The Worker's builder.</param>
+        /// <returns>The same builder, for chaining.</returns>
+        public static IWorkerModuleBuilder WithFeatureManagement(this IWorkerModuleBuilder builder)
+            => builder.WithFeatureManagement(static _ => { });
+
+        /// <summary>
+        /// Adds Microsoft.FeatureManagement to the isolated container of a module run as a Worker, customized
+        /// by <paramref name="configureFeatureManagement"/> - see
+        /// <see cref="WithFeatureManagement(IHostedModuleBuilder, Action{IFeatureManagementBuilder})"/>.
+        /// </summary>
+        /// <param name="builder">The Worker's builder.</param>
+        /// <param name="configureFeatureManagement">A callback used to customize the module's feature management.</param>
+        /// <returns>The same builder, for chaining.</returns>
+        public static IWorkerModuleBuilder WithFeatureManagement(
+            this IWorkerModuleBuilder builder,
+            Action<IFeatureManagementBuilder> configureFeatureManagement)
+        {
+            ArgumentNullException.ThrowIfNull(builder);
+            ArgumentNullException.ThrowIfNull(configureFeatureManagement);
+
+            return builder.ConfigureModule(FeatureManagementRegistration(configureFeatureManagement));
+        }
+
+        private static Action<IServiceCollection, IModularModule, IServiceProvider> FeatureManagementRegistration(Action<IFeatureManagementBuilder> configureFeatureManagement)
+            => (services, module, hostServices) =>
             {
                 // Resolved now, at module initialization, rather than on first flag evaluation: a host
                 // missing feature management fails at startup instead of on some later request.
@@ -99,7 +130,6 @@ namespace Polochon.FeatureManagement
                 // restricted to this module's flags ({module name}.{flag}).
                 services.RemoveAll<IFeatureDefinitionProvider>();
                 services.AddSingleton<IFeatureDefinitionProvider>(new HostFeatureDefinitionProvider(hostProvider, module.Name));
-            });
-        }
+            };
     }
 }

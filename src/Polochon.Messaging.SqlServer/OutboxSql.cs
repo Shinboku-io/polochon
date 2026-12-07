@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 
@@ -18,7 +18,7 @@ namespace Polochon.Messaging.SqlServer
     /// </remarks>
     internal sealed class OutboxSql
     {
-        private static readonly ConcurrentDictionary<Type, OutboxSql> Cache = new();
+        private static readonly ConditionalWeakTable<IModel, OutboxSql> Cache = new();
 
         private OutboxSql(string table, Func<string, string> c)
         {
@@ -136,11 +136,13 @@ namespace Polochon.Messaging.SqlServer
         public string Cleanup { get; }
 
         /// <summary>
-        /// The statements for the outbox table mapped in <paramref name="context"/>'s model.
+        /// The statements for the outbox table mapped in <paramref name="context"/>'s model. Built once
+        /// per model, not per context type: two modules sharing a context type get a model each (e.g.
+        /// each its own default schema), so a table each.
         /// </summary>
         /// <exception cref="InvalidOperationException">The model does not map the outbox table.</exception>
         public static OutboxSql For(DbContext context)
-            => Cache.GetOrAdd(context.GetType(), static (_, model) => Create(model), context.Model);
+            => Cache.GetValue(context.Model, static model => Create(model));
 
         /// <summary>
         /// Throws if <paramref name="context"/>'s model does not map the outbox table and its error

@@ -51,10 +51,10 @@ namespace Polochon.Abstractions.Messaging
         /// Called once the mapped command has been handled, with its result. By default a failed
         /// result throws an <see cref="IntegrationEventHandlingException"/>, so the event is
         /// reported as failed instead of being silently dropped: the inbox processor moves it to the
-        /// module's error queue when <see cref="IsPoison"/> says the result means the event is
+        /// inbox's poison queue when <see cref="IsPoison"/> says the result means the event is
         /// invalid, and otherwise keeps it in the inbox and retries it. Override to react to the
         /// outcome (logging, compensation...): an override that does not throw marks the event as
-        /// handled, and one throwing a <see cref="PoisonMessageException"/> moves it to the error queue.
+        /// handled, and one throwing a <see cref="PoisonMessageException"/> moves it to the poison queue.
         /// </summary>
         /// <param name="integrationEvent">The event that was handled.</param>
         /// <param name="command">The command the event was mapped to.</param>

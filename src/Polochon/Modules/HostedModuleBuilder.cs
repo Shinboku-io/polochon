@@ -9,16 +9,18 @@ namespace Polochon.Modules
     /// </summary>
     internal sealed class HostedModuleBuilder : IHostedModuleBuilder
     {
-        private readonly ModuleRegistration registration;
         private readonly IServiceCollection hostServices;
 
         public HostedModuleBuilder(ModuleRegistration registration, IServiceCollection hostServices)
         {
-            this.registration = registration;
+            Registration = registration;
             this.hostServices = hostServices;
         }
 
-        public Type ModuleType => registration.ModuleType;
+        /// <summary>The module's registration, for the extensions setting how its inbox is processed.</summary>
+        public ModuleRegistration Registration { get; }
+
+        public Type ModuleType => Registration.ModuleType;
 
         public IHostedModuleBuilder Configure(Action<IServiceCollection, IModularModule, IServiceProvider> configure)
             => ConfigureModule(configure);
@@ -26,7 +28,7 @@ namespace Polochon.Modules
         public IHostedModuleBuilder ConfigureModule(Action<IServiceCollection, IModularModule, IServiceProvider> configure)
         {
             ArgumentNullException.ThrowIfNull(configure);
-            registration.HostCallbacks.Add(configure);
+            Registration.RunCallbacks.Add(configure);
             return this;
         }
 

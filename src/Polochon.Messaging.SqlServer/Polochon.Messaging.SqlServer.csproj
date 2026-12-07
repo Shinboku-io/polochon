@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <PackageId>Polochon.Messaging.SqlServer</PackageId>
-    <Description>Durable, transactional SQL Server outbox for the Polochon kernel: integration events are saved in the same transaction as the module's data and relayed with at-least-once delivery.</Description>
+    <Description>Durable SQL Server queues for the Polochon kernel: a transactional outbox, whose integration events are saved in the same transaction as the module's data and relayed with at-least-once delivery, and an inbox, each with its dead-letter queue.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
 

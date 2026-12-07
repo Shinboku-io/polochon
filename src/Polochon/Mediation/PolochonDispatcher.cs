@@ -1,4 +1,7 @@
+using Microsoft.Extensions.DependencyInjection;
 using Polochon.Abstractions.CQRS;
+using Polochon.Abstractions.Messaging;
+using Polochon.Abstractions.Results;
 
 namespace Polochon.Mediation
 {
@@ -45,6 +48,27 @@ namespace Polochon.Mediation
 
             // Reference-type cast - cheap, no boxing.
             return await ((IMessageHandlerWrapper<TResponse>)wrapper).HandleAsync(command, provider, cancellationToken);
+        }
+
+        /// <summary>
+        /// Handles a worker message read from the module's worker inbox through the same pipeline as a command:
+        /// the module's pipeline behaviors and validators, then the message's one handler. Only a Worker
+        /// registers them (see <see cref="WorkerMessageRegistry"/>).
+        /// </summary>
+        /// <param name="message">The worker message.</param>
+        /// <param name="cancellationToken">The cancellation token.</param>
+        /// <returns>The handler's result, or <c>null</c> when no handler of the message's type is registered here.</returns>
+        internal async ValueTask<CommandResult?> SendWorkerMessageAsync(IWorkerMessage message, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(message);
+
+            if (provider.GetService<WorkerMessageRegistry>() is not { } workers
+                || !workers.Wrappers.TryGetValue(message.GetType(), out var wrapper))
+            {
+                return null;
+            }
+
+            return await wrapper.HandleAsync(message, provider, cancellationToken);
         }
     }
 }

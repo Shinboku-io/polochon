@@ -57,6 +57,12 @@ namespace Polochon.Tests.Messaging
             public ValueTask<CommandResult> HandleAsync(TestCommand command, CancellationToken cancellationToken = default)
             {
                 recorder.Received.Add(command.Payload);
+
+                if (command.Payload == "poison")
+                {
+                    throw new PoisonMessageException("The event refers to nothing this module knows.");
+                }
+
                 return ValueTask.FromResult(command.Payload == "fail" ? CommandResult.Failure(RejectedCode) : CommandResult.Success());
             }
         }
@@ -231,6 +237,30 @@ namespace Polochon.Tests.Messaging
             // A business rejection is retried by default: only a validation failure is poison.
             Assert.False(exception.IsPoison);
             Assert.False(PoisonMessageException.IsPoison(exception));
+        }
+
+        /// <summary>
+        /// A mapped command whose handler throws a <see cref="PoisonMessageException"/> flags the event as
+        /// poison, to be dead-lettered rather than retried as an unexpected error.
+        /// </summary>
+        [Fact(DisplayName = "PoisonMessageException from the mapped command flags the event as poison")]
+        public async Task PoisonMessageExceptionFromMappedCommandFlagsEventAsPoison()
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddSingleton<Recorder>();
+            services.AddDispatcher(typeof(TestEventToCommandHandler), typeof(TestCommandHandler));
+            services.AddPipelineBehavior(typeof(CommandResultBehavior<,>));
+
+            var provider = services.BuildServiceProvider();
+            var publisher = provider.GetRequiredService<INotificationPublisher>();
+
+            var exception = await Assert.ThrowsAsync<IntegrationEventHandlingException>(
+                async () => await publisher.PublishAsync(new TestIntegrationEvent("poison"), TestContext.Current.CancellationToken));
+
+            Assert.Equal(ResultCode.ValidationFailed, exception.Result.Result);
+            Assert.True(exception.IsPoison);
+            Assert.True(PoisonMessageException.IsPoison(exception));
         }
 
         /// <summary>A converter overriding <c>IsPoison</c> flags its business rejections as poison, to be dead-lettered.</summary>

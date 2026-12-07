@@ -13,29 +13,29 @@ using Recorder = Polochon.Tests.Messaging.InboxProcessorTests.Recorder;
 namespace Polochon.Tests.Messaging
 {
     /// <summary>
-    /// Tests for inboxes processed on request: <c>DrainInboxAsync</c>, <c>DrainInboxesAsync</c>,
-    /// <c>RunInboxDrainAsync</c>, and how they stay away from inboxes processed automatically
-    /// (<c>WithAutoInboxProcessing</c>). Reuses the event-to-command handlers declared in
-    /// <see cref="InboxProcessorTests"/>: <c>"boom"</c> fails.
+    /// Tests for inboxes processed on request, by Hosts whose message pump is off
+    /// (<c>WithoutInboxProcessing</c>): <c>DrainInboxAsync</c>, <c>DrainInboxesAsync</c>,
+    /// <c>RunInboxDrainAsync</c>, and how they stay away from inboxes a pump processes. Reuses the
+    /// event-to-command handlers declared in <see cref="InboxProcessorTests"/>: <c>"boom"</c> fails.
     /// </summary>
     public sealed class InboxDrainOnRequestTests
     {
-        /// <summary>A module whose inbox is processed automatically is not drained on request.</summary>
-        [Fact(DisplayName = "DrainInboxAsync refuses a module whose inbox is processed automatically")]
-        public async Task DrainInboxAsyncRefusesAnAutomaticInbox()
+        /// <summary>A Host whose message pump is on (the default) is not drained on request.</summary>
+        [Fact(DisplayName = "DrainInboxAsync refuses a Host whose message pump is on")]
+        public async Task DrainInboxAsyncRefusesAPumpedInbox()
         {
-            await using var provider = await StartAsync(p => p.Host<SeededModule>(h => h.WithAutoInboxProcessing()));
+            await using var provider = await StartAsync(p => p.Host<SeededModule>());
 
             var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => provider.DrainInboxAsync<SeededModule>());
 
-            Assert.Contains("processed automatically", exception.Message, StringComparison.Ordinal);
+            Assert.Contains("processed by its message pump", exception.Message, StringComparison.Ordinal);
         }
 
         /// <summary>A module this host does not register cannot be drained here.</summary>
         [Fact(DisplayName = "DrainInboxAsync refuses a module this host does not register")]
         public async Task DrainInboxAsyncRefusesAnUnregisteredModule()
         {
-            await using var provider = await StartAsync(p => p.Host<SeededModule>());
+            await using var provider = await StartAsync(p => p.Host<SeededModule>(h => h.WithoutInboxProcessing()));
 
             var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => provider.DrainInboxAsync<OtherModule>());
 
@@ -43,14 +43,14 @@ namespace Polochon.Tests.Messaging
         }
 
         /// <summary>
-        /// <c>DrainInboxesAsync</c> drains every module processed on request, leaves alone the ones
-        /// processed automatically, and relays once what the drained ones published.
+        /// <c>DrainInboxesAsync</c> drains every Host whose pump is off, leaves alone the ones whose
+        /// pump is on, and relays once what the drained ones published.
         /// </summary>
-        [Fact(DisplayName = "DrainInboxesAsync drains every inbox processed on request, then relays")]
+        [Fact(DisplayName = "DrainInboxesAsync drains every Host whose pump is off, then relays")]
         public async Task DrainInboxesAsyncDrainsTheInboxesProcessedOnRequest()
         {
             await using var provider = await StartAsync(
-                p => p.Host<SeededModule>().Host<OtherModule>(h => h.WithAutoInboxProcessing()),
+                p => p.Host<SeededModule>(h => h.WithoutInboxProcessing()).Host<OtherModule>(),
                 "first",
                 "second");
             var seeded = provider.GetServices<IModularModule>().OfType<SeededModule>().Single();
@@ -71,36 +71,40 @@ namespace Polochon.Tests.Messaging
             Assert.Equal(["left alone", "published"], other.GetRequiredService<Recorder>().Received);
         }
 
-        /// <summary>Automatic processing is given once per module.</summary>
-        [Fact(DisplayName = "WithAutoInboxProcessing twice for a module throws")]
-        public void WithAutoInboxProcessingTwiceThrows()
+        /// <summary>The pump is turned off once per module.</summary>
+        [Fact(DisplayName = "WithoutInboxProcessing twice for a module throws")]
+        public void WithoutInboxProcessingTwiceThrows()
         {
             var exception = Assert.Throws<InvalidOperationException>(() => new ServiceCollection().AddPolochon(p => p
-                .Host<SeededModule>(h => h.WithAutoInboxProcessing().WithAutoInboxProcessing())));
+                .Host<SeededModule>(h => h.WithoutInboxProcessing().WithoutInboxProcessing())));
 
-            Assert.Contains("call WithAutoInboxProcessing once", exception.Message, StringComparison.Ordinal);
+            Assert.Contains("call WithoutInboxProcessing or WithInboxProcessing once", exception.Message, StringComparison.Ordinal);
         }
 
-        /// <summary>The host logs, at startup, each module whose inbox waits for a drain.</summary>
-        [Fact(DisplayName = "The host logs each inbox not processed automatically")]
-        public async Task StartupLogsTheInboxesProcessedOnRequest()
+        /// <summary>The host logs, at startup, how it runs each module: one line per module.</summary>
+        [Fact(DisplayName = "The host logs how it runs each module")]
+        public async Task StartupLogsHowEachModuleRuns()
         {
-            await using var provider = await StartAsync(p => p.Host<SeededModule>().Host<OtherModule>(h => h.WithAutoInboxProcessing()));
+            await using var provider = await StartAsync(p => p.Host<SeededModule>(h => h.WithoutInboxProcessing()).Host<OtherModule>());
 
             var lines = provider.GetFakeLogCollector().GetSnapshot()
-                .Where(record => record.Level == LogLevel.Information && record.Message.Contains("is not processed automatically", StringComparison.Ordinal))
+                .Where(record => record.Level == LogLevel.Information && record.Message.StartsWith("Module ", StringComparison.Ordinal))
                 .Select(record => record.Message)
                 .ToList();
 
-            var line = Assert.Single(lines);
-            Assert.Contains($"module {SeededModule.ModuleName}", line, StringComparison.Ordinal);
+            Assert.Equal(
+                [
+                    $"Module {SeededModule.ModuleName}: Host (inbox pump off, drained on request); outbox memory, relayed here; inbox memory",
+                    $"Module {OtherModule.ModuleName}: Host (inbox pump on); outbox memory, relayed here; inbox memory",
+                ],
+                lines);
         }
 
         /// <summary><c>RunInboxDrainAsync</c> returns 0 when every message is handled.</summary>
         [Fact(DisplayName = "RunInboxDrainAsync returns 0 when every message is handled")]
         public async Task RunInboxDrainAsyncReturnsZeroWhenEveryMessageIsHandled()
         {
-            using var host = BuildHost(p => p.Host<SeededModule>(), "handled");
+            using var host = BuildHost(p => p.Host<SeededModule>(h => h.WithoutInboxProcessing()), "handled");
 
             Assert.Equal(0, await host.RunInboxDrainAsync());
             Assert.False(host.IsRunning);
@@ -110,7 +114,7 @@ namespace Polochon.Tests.Messaging
         [Fact(DisplayName = "RunInboxDrainAsync returns 1 when a message fails")]
         public async Task RunInboxDrainAsyncReturnsOneWhenAMessageFails()
         {
-            using var host = BuildHost(p => p.Host<SeededModule>(), "handled", "boom");
+            using var host = BuildHost(p => p.Host<SeededModule>(h => h.WithoutInboxProcessing()), "handled", "boom");
 
             Assert.Equal(1, await host.RunInboxDrainAsync());
             Assert.False(host.IsRunning);
@@ -120,13 +124,29 @@ namespace Polochon.Tests.Messaging
         [Fact(DisplayName = "RunInboxDrainAsync returns 2 when the host cannot start")]
         public async Task RunInboxDrainAsyncReturnsTwoWhenTheHostCannotStart()
         {
-            // A declared module with an in-memory inbox fails its startup check.
+            // A declared module with a durable inbox and an in-memory poison queue fails its startup check.
             using var host = BuildHost(p => p
-                .Declare<SeededModule>(m => m.WithDurableInbox(_ => new MemoryInbox(new MemoryPoisonQueue(), new MemoryMessagingOptions())))
-                .Host<SeededModule>());
+                .Declare<SeededModule>(m => m.WithDurableInbox(_ => new StandInInbox()))
+                .Host<SeededModule>(h => h.WithoutInboxProcessing()));
 
             Assert.Equal(2, await host.RunInboxDrainAsync());
             Assert.False(host.IsRunning);
+        }
+
+        /// <summary>
+        /// <c>RunInboxDrainAsync</c> returns 2 when no module is hosted with its pump off: nothing to drain,
+        /// e.g. a job written for 0.9 whose module now gets a message pump by default.
+        /// </summary>
+        [Fact(DisplayName = "RunInboxDrainAsync returns 2 when no Host has its pump off")]
+        public async Task RunInboxDrainAsyncReturnsTwoWithoutADrainedHost()
+        {
+            using var host = BuildHost(p => p.Host<SeededModule>(), "handled");
+
+            Assert.Equal(2, await host.RunInboxDrainAsync());
+            Assert.False(host.IsRunning);
+            Assert.Contains(
+                host.Services.GetFakeLogCollector().GetSnapshot(),
+                record => record.Level == LogLevel.Critical && record.Message.Contains("WithoutInboxProcessing", StringComparison.Ordinal));
         }
 
         private static async Task<ServiceProvider> StartAsync(Action<PolochonBuilder> configure, params string[] seed)
@@ -200,6 +220,18 @@ namespace Polochon.Tests.Messaging
                 _ = services.AddSingleton<Recorder>();
                 _ = services.AddSingleton<IntegrationEventToCommandHandlerTests.Recorder>();
             }
+        }
+
+        /// <summary>Stands for a durable inbox: never read in these tests.</summary>
+        private sealed class StandInInbox : IInbox
+        {
+            public ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+            public MessageValidation Validate(IQueuedMessage message) => throw new NotSupportedException();
+
+            public IAsyncEnumerable<InboxMessage> ReceiveMessagesAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+
+            public IAsyncEnumerable<IQueuedMessage> ReadAllMessagesAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
         }
 
         /// <summary>A minimal host: starts and stops the registered hosted services, in order.</summary>

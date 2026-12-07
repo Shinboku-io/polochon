@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Polochon.Abstractions.Modules;
+using Polochon.Modules;
 
 namespace Polochon.Persistence.SqlServer
 {
@@ -12,6 +13,13 @@ namespace Polochon.Persistence.SqlServer
     /// database is infrastructure: give it on the module's declaration (<c>p.Declare</c>), or on its
     /// host builder (<c>p.Host</c>) for a local module.
     /// </summary>
+    /// <remarks>
+    /// The context's default schema becomes the module's name in snake_case (<c>OrderHistory</c> →
+    /// <c>order_history</c>), unless its <c>OnModelCreating</c> sets one with <c>HasDefaultSchema</c>: see
+    /// <see cref="DbContextOptionsBuilderExtensions.UsePolochonModule(DbContextOptionsBuilder, string)"/>, to
+    /// call in the context's design-time factory too. When the module starts, it fails if the context's
+    /// migrations put a table in another schema than its model does.
+    /// </remarks>
     public static class ServiceRegister
     {
         // A dedicated internal service provider for the SQL Server provider's own EF Core
@@ -22,8 +30,9 @@ namespace Polochon.Persistence.SqlServer
         // would both leave their provider's services behind in it, and EF Core refuses to pick
         // between two registered providers ("Only a single database provider can be registered
         // in a service provider").
-        private static readonly IServiceProvider SqlServerInternalServices =
-            new ServiceCollection().AddEntityFrameworkSqlServer().BuildServiceProvider();
+        // It also gives each module's context its default schema (ModuleSchemaServices): options
+        // extensions cannot add services to an internal service provider they are not building.
+        private static readonly IServiceProvider SqlServerInternalServices = CreateInternalServices();
 
         /// <summary>
         /// Swaps <typeparamref name="TContext"/>'s default EF Core provider for SQL Server on a
@@ -35,8 +44,8 @@ namespace Polochon.Persistence.SqlServer
         /// <param name="connectionString">The SQL Server connection string.</param>
         /// <param name="configureSqlServer">Optional SQL Server-specific options (retry policy, migrations assembly, ...).</param>
         /// <returns>The same builder, for chaining.</returns>
-        public static IDurableModuleDeclaration WithSqlServer<TContext>(
-            this IDurableModuleDeclaration builder,
+        public static IModuleDeclaration WithSqlServer<TContext>(
+            this IModuleDeclaration builder,
             string connectionString,
             Action<SqlServerDbContextOptionsBuilder>? configureSqlServer = null)
             where TContext : DbContext
@@ -63,8 +72,8 @@ namespace Polochon.Persistence.SqlServer
         /// <param name="connectionStringFactory">Resolves the connection string given the module's service provider.</param>
         /// <param name="configureSqlServer">Optional SQL Server-specific options (retry policy, migrations assembly, ...).</param>
         /// <returns>The same builder, for chaining.</returns>
-        public static IDurableModuleDeclaration WithSqlServer<TContext>(
-            this IDurableModuleDeclaration builder,
+        public static IModuleDeclaration WithSqlServer<TContext>(
+            this IModuleDeclaration builder,
             Func<IServiceProvider, string> connectionStringFactory,
             Action<SqlServerDbContextOptionsBuilder>? configureSqlServer = null)
             where TContext : DbContext
@@ -77,7 +86,7 @@ namespace Polochon.Persistence.SqlServer
         /// <summary>
         /// Swaps <typeparamref name="TContext"/>'s default EF Core provider for SQL Server on a local
         /// module, using a fixed connection string - see
-        /// <see cref="WithSqlServer{TContext}(IDurableModuleDeclaration, string, Action{SqlServerDbContextOptionsBuilder}?)"/>.
+        /// <see cref="WithSqlServer{TContext}(IModuleDeclaration, string, Action{SqlServerDbContextOptionsBuilder}?)"/>.
         /// A declared module gets its database on its declaration instead.
         /// </summary>
         /// <typeparam name="TContext">The EF Core context type to reconfigure.</typeparam>
@@ -99,7 +108,7 @@ namespace Polochon.Persistence.SqlServer
         /// <summary>
         /// Swaps <typeparamref name="TContext"/>'s default EF Core provider for SQL Server on a local
         /// module, resolving the connection string from the module's own service provider - see
-        /// <see cref="WithSqlServer{TContext}(IDurableModuleDeclaration, Func{IServiceProvider, string}, Action{SqlServerDbContextOptionsBuilder}?)"/>.
+        /// <see cref="WithSqlServer{TContext}(IModuleDeclaration, Func{IServiceProvider, string}, Action{SqlServerDbContextOptionsBuilder}?)"/>.
         /// A declared module gets its database on its declaration instead.
         /// </summary>
         /// <typeparam name="TContext">The EF Core context type to reconfigure.</typeparam>
@@ -125,7 +134,7 @@ namespace Polochon.Persistence.SqlServer
         {
             ArgumentNullException.ThrowIfNull(connectionStringFactory);
 
-            return (services, _, _) =>
+            return (services, module, hostServices) =>
             {
                 // AddDbContextFactory<TContext>() registers DbContextOptions<TContext>, the
                 // non-generic DbContextOptions forwarder, IDbContextFactory<TContext>, and
@@ -147,9 +156,19 @@ namespace Polochon.Persistence.SqlServer
                 _ = services.AddDbContextFactory<TContext>(
                     (sp, optionsBuilder) => optionsBuilder
                         .UseInternalServiceProvider(SqlServerInternalServices)
-                        .UseSqlServer(connectionStringFactory(sp), configureSqlServer),
+                        .UseSqlServer(connectionStringFactory(sp), configureSqlServer)
+                        .UsePolochonModule(module.Name),
                     ServiceLifetime.Scoped);
+
+                services.TryAddEnumerable(ServiceDescriptor.Singleton<IModuleStartupCheck, ModuleSchemaCheck<TContext>>());
             };
+        }
+
+        private static ServiceProvider CreateInternalServices()
+        {
+            var services = new ServiceCollection().AddEntityFrameworkSqlServer();
+            ModuleSchemaServices.Add(services);
+            return services.BuildServiceProvider();
         }
     }
 }

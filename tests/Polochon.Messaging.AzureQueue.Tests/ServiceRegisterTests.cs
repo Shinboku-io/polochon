@@ -8,7 +8,7 @@ namespace Polochon.Messaging.AzureQueue.Tests
 {
     /// <summary>
     /// Tests for <see cref="ServiceRegister.WithAzureQueueInbox(IHostedModuleBuilder, PersistentInboxOptions)"/>
-    /// and <see cref="ServiceRegister.WithAzureQueueInbox(IModuleInboxChoice, PersistentInboxOptions)"/>: the module-builder
+    /// and <see cref="ServiceRegister.WithAzureQueueInbox(IModuleDeclaration, PersistentInboxOptions)"/>: the module-builder
     /// extensions that swap a module's default in-memory <see cref="IInbox"/> and
     /// <see cref="IPoisonQueue"/> for an Azure Storage Queue-backed pair.
     /// </summary>

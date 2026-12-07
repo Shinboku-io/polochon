@@ -1,7 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Polochon.Abstractions.CQRS;
-using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 using Polochon.Abstractions.Results;
 using Polochon.Abstractions.Modules;
@@ -93,6 +92,31 @@ namespace Polochon.Tests.Messaging
             Assert.Equal(RejectingValidator.Invalid, Assert.IsType<TestIntegrationEvent>(failure.Message).Payload);
             Assert.True(Assert.IsType<IntegrationEventHandlingException>(failure.Exception).IsPoison);
             Assert.Equal(new InboxDrainResult(0, 0), await module.ProcessInboxAsync());
+        }
+
+        /// <summary>
+        /// A queued message that is not an integration event has no handler in the drain: it is
+        /// moved to the poison queue as unhandleable, then removed - never dropped, never retried.
+        /// </summary>
+        [Fact(DisplayName = "ProcessInboxAsync dead-letters a queued message that is not an integration event")]
+        public async Task ProcessInboxAsyncDeadLettersOtherKindOfMessage()
+        {
+            await using var module = new DrainModule();
+            await module.InitializeAsync();
+            var inbox = module.GetRequiredService<IInboxWriter>();
+            await inbox.PublishMessageAsync(new OtherKindOfMessage("not-an-event"), CancellationToken.None);
+            await inbox.PublishMessageAsync(new TestIntegrationEvent("after"), CancellationToken.None);
+
+            var result = await module.ProcessInboxAsync();
+
+            Assert.Equal(new InboxDrainResult(2, 1) { DeadLettered = 1 }, result);
+            Assert.Equal(["after"], module.GetRequiredService<Recorder>().Received);
+            var failure = Assert.Single(((MemoryPoisonQueue)module.GetRequiredService<IPoisonQueue>()).Failures);
+            Assert.Equal("not-an-event", Assert.IsType<OtherKindOfMessage>(failure.Message).Payload);
+            var exception = Assert.IsType<PoisonMessageException>(failure.Exception);
+            Assert.Contains("No handler for queued messages of kind", exception.Message, StringComparison.Ordinal);
+            Assert.Contains(typeof(OtherKindOfMessage).FullName!, exception.Message, StringComparison.Ordinal);
+            Assert.Equal(0, await module.GetRequiredService<IInboxMonitor>().CountAsync(CancellationToken.None));
         }
 
         /// <summary>Several valid messages failing in a row point to a shared dependency being down: the drain stops.</summary>
@@ -191,7 +215,7 @@ namespace Polochon.Tests.Messaging
         public async Task DrainInboxAsyncDrainsThenRelays()
         {
             var services = new ServiceCollection();
-            _ = services.AddPolochon(p => p.Host<DrainModule>().Host<OtherModule>());
+            _ = services.AddPolochon(p => p.Host<DrainModule>(h => h.WithoutInboxProcessing()).Host<OtherModule>());
             await using var provider = services.BuildServiceProvider();
             var modules = provider.GetServices<IModularModule>().ToArray();
             foreach (var module in modules)
@@ -262,12 +286,15 @@ namespace Polochon.Tests.Messaging
                     : ValueTask.CompletedTask;
         }
 
+        /// <summary>A queued message of another kind than an integration event.</summary>
+        private sealed record OtherKindOfMessage(string Payload) : IQueuedMessage;
+
         /// <summary>An error queue that is always down.</summary>
         private sealed class FailingErrorQueue : IPoisonQueue
         {
             public const string Message = "Error queue down.";
 
-            public ValueTask PublishFailedMessageAsync(IIntegrationEvent message, Exception exception, CancellationToken cancellationToken)
+            public ValueTask PublishFailedMessageAsync(IQueuedMessage message, Exception exception, CancellationToken cancellationToken)
                 => throw new InvalidOperationException(Message);
 
             public ValueTask PublishUnreadableMessageAsync(UnreadableMessage message, Exception exception, CancellationToken cancellationToken)

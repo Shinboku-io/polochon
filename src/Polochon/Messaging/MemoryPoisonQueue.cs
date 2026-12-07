@@ -1,6 +1,6 @@
 using System.Globalization;
 using Microsoft.Extensions.Logging;
-using Polochon.Abstractions.Domain;
+using Polochon.Abstractions.CQRS;
 using Polochon.Abstractions.Messaging;
 
 namespace Polochon.Messaging
@@ -34,8 +34,8 @@ namespace Polochon.Messaging
 
         public QueueMonitorCapabilities Capabilities => QueueMonitorCapabilities.All;
 
-        /// <summary>The integration events recorded and kept, oldest first.</summary>
-        public IReadOnlyCollection<(IIntegrationEvent Message, Exception Exception)> Failures
+        /// <summary>The messages recorded and kept, oldest first.</summary>
+        public IReadOnlyCollection<(IQueuedMessage Message, Exception Exception)> Failures
         {
             get
             {
@@ -58,13 +58,13 @@ namespace Polochon.Messaging
             }
         }
 
-        public ValueTask PublishFailedMessageAsync(IIntegrationEvent message, Exception exception, CancellationToken cancellationToken)
+        public ValueTask PublishFailedMessageAsync(IQueuedMessage message, Exception exception, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(message);
             ArgumentNullException.ThrowIfNull(exception);
 
             Add(new Failure(MemoryMonitoring.TypeName(message), MemoryMonitoring.Content(message), exception, time.GetUtcNow()) { Message = message });
-            logger.LogError(exception, "Message {MessageType} ({MessageId}) moved to the poison queue", message.GetType(), message.Id);
+            logger.LogError(exception, "Message {MessageType} ({MessageId}) moved to the poison queue", message.GetType(), (message as INotification)?.Id);
 
             return ValueTask.CompletedTask;
         }
@@ -134,7 +134,7 @@ namespace Polochon.Messaging
 
         /// <inheritdoc/>
         /// <remarks>
-        /// Only a failed integration event can be requeued: an unreadable message has no event to
+        /// Only a failed message can be requeued: an unreadable message has no message to
         /// deliver (<see cref="RequeueOutcome.Unreadable"/>).
         /// </remarks>
         public async ValueTask<RequeueResult> RequeueAsync(string messageId, IInboxWriter inbox, CancellationToken cancellationToken)
@@ -155,7 +155,7 @@ namespace Polochon.Messaging
 
             if (failure.Message is not { } message)
             {
-                return new RequeueResult(RequeueOutcome.Unreadable, $"Message '{messageId}' is unreadable ({failure.MessageType}): it holds no integration event to deliver.");
+                return new RequeueResult(RequeueOutcome.Unreadable, $"Message '{messageId}' is unreadable ({failure.MessageType}): it holds no message to deliver.");
             }
 
             var validation = inbox.Validate(message);
@@ -197,7 +197,7 @@ namespace Polochon.Messaging
 
             public long Sequence { get; set; }
 
-            public IIntegrationEvent? Message { get; init; }
+            public IQueuedMessage? Message { get; init; }
 
             public UnreadableMessage? Unreadable { get; init; }
         }

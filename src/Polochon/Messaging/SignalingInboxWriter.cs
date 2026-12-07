@@ -1,13 +1,12 @@
-using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 
 namespace Polochon.Messaging
 {
     /// <summary>
     /// The <see cref="IInboxWriter"/> a module exposes to the cross-module <see cref="EventBus"/>
-    /// (see <c>ModuleBase.Inbox</c>): delegates to the module's actual inbox - in-memory or
-    /// persistent - then raises the module's <see cref="InboxSignal"/>, so an in-process
-    /// <see cref="InboxProcessor"/> wakes up without polling.
+    /// (see <c>ModuleBase.Inbox</c> and <c>ModuleBase.WorkerInbox</c>): delegates to the module's actual
+    /// inbox - in-memory or persistent - then raises that inbox's <see cref="InboxSignal"/>, so its
+    /// <see cref="InboxProcessor"/> wakes up without waiting for its next poll.
     /// </summary>
     internal sealed class SignalingInboxWriter : IInboxWriter
     {
@@ -20,7 +19,7 @@ namespace Polochon.Messaging
             this.signal = signal;
         }
 
-        public async ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
+        public async ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken)
         {
             await inner.PublishMessageAsync(message, cancellationToken);
 
@@ -29,6 +28,6 @@ namespace Polochon.Messaging
             signal.Notify();
         }
 
-        public MessageValidation Validate(IIntegrationEvent message) => inner.Validate(message);
+        public MessageValidation Validate(IQueuedMessage message) => inner.Validate(message);
     }
 }

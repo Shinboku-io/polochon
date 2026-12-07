@@ -1,5 +1,3 @@
-using Polochon.Abstractions.Domain;
-
 namespace Polochon.Abstractions.Messaging
 {
     /// <summary>
@@ -33,15 +31,15 @@ namespace Polochon.Abstractions.Messaging
         /// Records that <paramref name="message"/> is invalid, with <paramref name="exception"/>
         /// as the reason.
         /// </summary>
-        /// <param name="message">The invalid integration event.</param>
+        /// <param name="message">The invalid message.</param>
         /// <param name="exception">Why the message is invalid.</param>
         /// <param name="cancellationToken">The cancellation token.</param>
         /// <returns>A task that completes once the message is recorded.</returns>
         /// <exception cref="Exception">The message could not be recorded.</exception>
-        ValueTask PublishFailedMessageAsync(IIntegrationEvent message, Exception exception, CancellationToken cancellationToken);
+        ValueTask PublishFailedMessageAsync(IQueuedMessage message, Exception exception, CancellationToken cancellationToken);
 
         /// <summary>
-        /// Records a message that could not be read back as an integration event, with its original
+        /// Records a message that could not be read back as an <see cref="IQueuedMessage"/>, with its original
         /// content and <paramref name="exception"/> as the reason.
         /// </summary>
         /// <param name="message">The unreadable message, as it was found.</param>

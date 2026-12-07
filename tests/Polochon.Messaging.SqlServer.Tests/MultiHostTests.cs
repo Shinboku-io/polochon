@@ -3,7 +3,6 @@ using System.Runtime.CompilerServices;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Polochon.Abstractions.CQRS;
-using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 using Polochon.Abstractions.Modules;
 using Polochon.Modules;
@@ -72,7 +71,7 @@ namespace Polochon.Messaging.SqlServer.Tests
         [Fact(DisplayName = "A drain in a host without the event bus leaves the outbox to the event bus host")]
         public async Task DrainWithoutEventBusDoesNotRelay()
         {
-            await using var web = await StartAsync(p => Declarations(p).WithoutEventBus().Host<SourceModule>());
+            await using var web = await StartAsync(p => Declarations(p).WithoutEventBus().Host<SourceModule>(h => h.WithoutInboxProcessing()));
             var source = Module<SourceModule>(web);
             await source.GetRequiredService<IOutboxWriter>().PublishMessageAsync(new OutboxTestEvent("pending"), CancellationToken.None);
 
@@ -148,12 +147,12 @@ namespace Polochon.Messaging.SqlServer.Tests
                     .WithSqlServerOutbox<OutboxTestDbContext>());
 
         // An inbox and its poison queue are a pair: the stand-in inbox gets a stand-in poison queue.
-        private static IDurableModuleDeclaration DurableInbox(IModuleInboxChoice declaration, RecordingInbox inbox)
+        private static IModuleDeclaration DurableInbox(IModuleDeclaration declaration, RecordingInbox inbox)
             => declaration
                 .ConfigureInfrastructure((services, _, _) => services.AddSingleton<IPoisonQueue, StandInPoisonQueue>())
                 .WithDurableInbox(_ => inbox);
 
-        private IDurableModuleDeclaration Database(IDurableModuleDeclaration declaration)
+        private IModuleDeclaration Database(IModuleDeclaration declaration)
         {
             var contexts = fixture.Services.GetRequiredService<IDbContextFactory<OutboxTestDbContext>>();
             return declaration.ConfigureInfrastructure((services, _, _) => services.AddSingleton(contexts));
@@ -191,7 +190,7 @@ namespace Polochon.Messaging.SqlServer.Tests
         /// <summary>Stands for a durable poison queue: these tests never dead-letter.</summary>
         private sealed class StandInPoisonQueue : IPoisonQueue
         {
-            public ValueTask PublishFailedMessageAsync(IIntegrationEvent message, Exception exception, CancellationToken cancellationToken)
+            public ValueTask PublishFailedMessageAsync(IQueuedMessage message, Exception exception, CancellationToken cancellationToken)
                 => ValueTask.CompletedTask;
 
             public ValueTask PublishUnreadableMessageAsync(UnreadableMessage message, Exception exception, CancellationToken cancellationToken)
@@ -201,9 +200,9 @@ namespace Polochon.Messaging.SqlServer.Tests
         /// <summary>Stands for a durable inbox: records what it is given, and is read empty.</summary>
         private sealed class RecordingInbox : IInbox
         {
-            private readonly List<IIntegrationEvent> received = [];
+            private readonly List<IQueuedMessage> received = [];
 
-            public IReadOnlyList<IIntegrationEvent> Received
+            public IReadOnlyList<IQueuedMessage> Received
             {
                 get
                 {
@@ -214,7 +213,7 @@ namespace Polochon.Messaging.SqlServer.Tests
                 }
             }
 
-            public ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken)
+            public ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken)
             {
                 lock (received)
                 {
@@ -224,7 +223,7 @@ namespace Polochon.Messaging.SqlServer.Tests
                 return ValueTask.CompletedTask;
             }
 
-            public MessageValidation Validate(IIntegrationEvent message) => MessageValidation.Valid;
+            public MessageValidation Validate(IQueuedMessage message) => MessageValidation.Valid;
 
             public async IAsyncEnumerable<InboxMessage> ReceiveMessagesAsync([EnumeratorCancellation] CancellationToken cancellationToken)
             {
@@ -232,7 +231,7 @@ namespace Polochon.Messaging.SqlServer.Tests
                 yield break;
             }
 
-            public async IAsyncEnumerable<IIntegrationEvent> ReadAllMessagesAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+            public async IAsyncEnumerable<IQueuedMessage> ReadAllMessagesAsync([EnumeratorCancellation] CancellationToken cancellationToken)
             {
                 await Task.CompletedTask;
                 yield break;

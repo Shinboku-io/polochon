@@ -1,6 +1,5 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
-using Polochon.Abstractions.Domain;
 using Polochon.Abstractions.Messaging;
 using Polochon.Messaging;
 using Polochon.Tests.Domain;
@@ -191,7 +190,7 @@ namespace Polochon.Tests.Messaging
         /// <summary>An error queue that is always down.</summary>
         private sealed class FailingErrorQueue : IPoisonQueue
         {
-            public ValueTask PublishFailedMessageAsync(IIntegrationEvent message, Exception exception, CancellationToken cancellationToken)
+            public ValueTask PublishFailedMessageAsync(IQueuedMessage message, Exception exception, CancellationToken cancellationToken)
                 => throw new InvalidOperationException("Error queue down.");
 
             public ValueTask PublishUnreadableMessageAsync(UnreadableMessage message, Exception exception, CancellationToken cancellationToken)

@@ -23,8 +23,8 @@ kernel/
 ├── samples/
 │   ├── Shop/                           # The modules every sample runs, and their shared declarations
 │   ├── Monolith/                       # Every module in one process, in memory
-│   ├── Microservices/                  # One process per module and an event bus host (SQL Server, Azurite)
-│   └── ConsoleDrain/                   # A job draining a module's inbox once
+│   ├── Microservices/                  # Web hosts running modules as Hosts and an event bus host (SQL Server, Azurite)
+│   └── Worker/                         # A job running a module as a Worker, draining its worker inbox once
 ├── docs/
 │   ├── api/                           # Public API documentation
 │   ├── architecture/                  # Architecture overview
@@ -194,11 +194,11 @@ Each package should include:
 
 ### Sample Projects
 
-One shop (`samples/Shop`: a catalog and an orders module), deployed three ways:
+One shop (`samples/Shop`: a catalog, an orders and a notifications module), deployed three ways:
 
-- **Monolith**: every module in one ASP.NET Core process, local modules with in-memory queues
-- **Microservices**: one process per module, built from the same declarations, plus an event bus host of facades; SQL Server outboxes and Azure Storage Queue inboxes (`docker-compose.yml`)
-- **ConsoleDrain**: a job running `RunInboxDrainAsync` on the orders inbox of the Microservices deployment
+- **Monolith**: the catalog and orders modules in one ASP.NET Core process, local modules with in-memory queues (the notifications module has worker message handlers, so it cannot be local)
+- **Microservices**: web hosts running the modules as Hosts, built from the same declarations (`AddShopModules`), plus an event bus host of facades; SQL Server outboxes, Azure Storage Queue inboxes, the notifications module's SQL Server inbox pair and Azure Storage Queue worker inbox pair (`docker-compose.yml`)
+- **Worker**: a job running the notifications module as a Worker (`RunWorkerAsync`) on the worker inbox of the Microservices deployment
 
 Samples reference `src/` projects, target `net10.0` only (`samples/Directory.Build.props`) and are in `Shinboku.Polochon.slnx`, so CI builds them. They create their databases and queues on first run: say so in comments, as an application would not.
 

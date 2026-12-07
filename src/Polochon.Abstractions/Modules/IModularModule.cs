@@ -42,13 +42,31 @@ namespace Polochon.Abstractions.Modules
         bool CanHandleIntegrationEvent(IIntegrationEvent integrationEvent);
 
         /// <summary>
+        /// Determines whether the module handles the specified worker message: whether it declares a worker
+        /// inbox and a worker message handler for the message's type (read from its assemblies, so even
+        /// where the handlers are not registered). Used to relay a worker message from the module's outbox to
+        /// its own worker inbox.
+        /// </summary>
+        /// <param name="workerMessage">The worker message to check.</param>
+        /// <returns>True if the module declares a worker inbox and a handler for the message; otherwise, false.</returns>
+        bool CanHandleWorkerMessage(IWorkerMessage workerMessage);
+
+        /// <summary>
         /// The delivery point for integration events published by other modules. Only exposes the
         /// write side: only the cross-module event bus is expected to deliver messages here.
         /// </summary>
         IInboxWriter Inbox { get; }
 
         /// <summary>
-        /// The relay of integration events awaiting delivery to other modules. Only exposes the
+        /// The delivery point for the worker messages the module sent itself through its outbox, or
+        /// <c>null</c> when its declaration has no worker inbox. Only exposes the write side: only the
+        /// cross-module event bus is expected to deliver messages here.
+        /// </summary>
+        IInboxWriter? WorkerInbox { get; }
+
+        /// <summary>
+        /// The relay of the messages awaiting delivery: integration events for other modules, and worker
+        /// messages for the module's own worker inbox. Only exposes the
         /// read side: only the cross-module event bus is expected to read and settle messages here.
         /// </summary>
         IOutboxReader Outbox { get; }

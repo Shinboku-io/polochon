@@ -1,24 +1,30 @@
 using System.Collections.Frozen;
 using Polochon.Abstractions.CQRS;
 using Polochon.Abstractions.Domain;
+using Polochon.Abstractions.Messaging;
 
 namespace Polochon.Mediation
 {
     /// <summary>
-    /// The integration events, commands and queries a module's handlers handle, read from its types
-    /// without registering (nor building) any handler: what a facade knows of its module.
+    /// The integration events, worker messages, commands and queries a module's handlers handle, read
+    /// from its types without registering (nor building) any handler: what a facade knows of its module,
+    /// and what every module knows of its worker messages, whose handlers only a Worker registers.
     /// </summary>
     internal sealed class HandledMessageTypes
     {
-        private HandledMessageTypes(FrozenSet<Type> events, FrozenSet<Type> commands, FrozenSet<Type> queries)
+        private HandledMessageTypes(FrozenSet<Type> events, FrozenSet<Type> workerMessages, FrozenSet<Type> commands, FrozenSet<Type> queries)
         {
             Events = events;
+            WorkerMessages = workerMessages;
             Commands = commands;
             Queries = queries;
         }
 
         /// <summary>The integration event types a notification handler handles.</summary>
         public FrozenSet<Type> Events { get; }
+
+        /// <summary>The worker message types a worker message handler handles.</summary>
+        public FrozenSet<Type> WorkerMessages { get; }
 
         /// <summary>The command types a command handler handles.</summary>
         public FrozenSet<Type> Commands { get; }
@@ -30,6 +36,7 @@ namespace Polochon.Mediation
         public static HandledMessageTypes Scan(IEnumerable<Type> types)
         {
             var events = new HashSet<Type>();
+            var workerMessages = new HashSet<Type>();
             var commands = new HashSet<Type>();
             var queries = new HashSet<Type>();
 
@@ -49,6 +56,10 @@ namespace Polochon.Mediation
                     {
                         _ = events.Add(message);
                     }
+                    else if (definition == typeof(IWorkerMessageHandler<>))
+                    {
+                        _ = workerMessages.Add(message);
+                    }
                     else if (definition == typeof(ICommandHandler<,>))
                     {
                         _ = commands.Add(message);
@@ -60,7 +71,7 @@ namespace Polochon.Mediation
                 }
             }
 
-            return new HandledMessageTypes(events.ToFrozenSet(), commands.ToFrozenSet(), queries.ToFrozenSet());
+            return new HandledMessageTypes(events.ToFrozenSet(), workerMessages.ToFrozenSet(), commands.ToFrozenSet(), queries.ToFrozenSet());
         }
     }
 }

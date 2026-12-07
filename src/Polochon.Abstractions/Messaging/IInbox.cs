@@ -1,5 +1,3 @@
-using Polochon.Abstractions.Domain;
-
 namespace Polochon.Abstractions.Messaging
 {
     /// <summary>
@@ -10,20 +8,20 @@ namespace Polochon.Abstractions.Messaging
     /// </summary>
     public interface IInboxWriter
     {
-        /// <summary>Stores an integration event delivered from another module, readable at once.</summary>
-        /// <param name="message">The integration event delivered.</param>
+        /// <summary>Stores a message delivered to this module (e.g. an integration event from another module), readable at once.</summary>
+        /// <param name="message">The message delivered.</param>
         /// <param name="cancellationToken">The cancellation token.</param>
-        /// <returns>A task that completes once the event is stored.</returns>
-        ValueTask PublishMessageAsync(IIntegrationEvent message, CancellationToken cancellationToken);
+        /// <returns>A task that completes once the message is stored.</returns>
+        ValueTask PublishMessageAsync(IQueuedMessage message, CancellationToken cancellationToken);
 
         /// <summary>
         /// Whether this inbox can store <paramref name="message"/> and read it back unchanged.
         /// The event bus checks it before delivering: an event this inbox cannot store stays in
         /// the sender's outbox, and is retried later for this module only.
         /// </summary>
-        /// <param name="message">The integration event to check.</param>
-        /// <returns>The outcome; never throws for an invalid event.</returns>
-        MessageValidation Validate(IIntegrationEvent message);
+        /// <param name="message">The message to check.</param>
+        /// <returns>The outcome; never throws for an invalid message.</returns>
+        MessageValidation Validate(IQueuedMessage message);
     }
 
     /// <summary>
@@ -41,8 +39,8 @@ namespace Polochon.Abstractions.Messaging
         /// delivered after the call starts.
         /// </summary>
         /// <remarks>
-        /// A message that cannot be read back as an integration event is never returned: it is
-        /// moved to the module's error queue, then removed. If the error queue fails, it stays in
+        /// A message that cannot be read back as an <see cref="IQueuedMessage"/> is never returned: it is
+        /// moved to the inbox's poison queue, then removed. If the poison queue fails, it stays in
         /// the inbox and the enumeration throws.
         /// </remarks>
         /// <param name="cancellationToken">Stops receiving between two messages.</param>
@@ -50,20 +48,21 @@ namespace Polochon.Abstractions.Messaging
         IAsyncEnumerable<InboxMessage> ReceiveMessagesAsync(CancellationToken cancellationToken);
 
         /// <summary>
-        /// Reads the integration events readable now, without settling them: each is removed
+        /// Reads the messages readable now, without settling them: each is removed
         /// once the next one is requested, and kept if the caller's loop stops before (e.g. its
         /// body throws). Prefer <see cref="ReceiveMessagesAsync"/>, which also lets an invalid
         /// message be dead-lettered and a failed one be retried later.
         /// </summary>
         /// <param name="cancellationToken">Stops reading between two messages.</param>
-        /// <returns>The integration events read.</returns>
-        IAsyncEnumerable<IIntegrationEvent> ReadAllMessagesAsync(CancellationToken cancellationToken);
+        /// <returns>The messages read.</returns>
+        IAsyncEnumerable<IQueuedMessage> ReadAllMessagesAsync(CancellationToken cancellationToken);
     }
 
     /// <summary>
     /// A module's inbox: the delivery point for integration events published by other modules'
     /// outboxes. The default one is in memory, so not durable; <c>Polochon.Messaging.AzureQueue</c>
-    /// stores them in an Azure Storage Queue.
+    /// stores them in an Azure Storage Queue, <c>Polochon.Messaging.SqlServer</c> in a table of the
+    /// module's database.
     /// </summary>
     public interface IInbox : IInboxWriter, IInboxReader
     {

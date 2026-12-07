@@ -16,7 +16,7 @@ namespace Polochon.Abstractions.Messaging.Administration
         /// <summary>No message has this id in the queue (any more).</summary>
         public static readonly ResultCode MessageNotFound = new() { Code = -12, Status = "QUEUE_MESSAGE_NOT_FOUND" };
 
-        /// <summary>The dead-letter queue message cannot be put back: it cannot be rebuilt as an integration event, or its queue rejects it.</summary>
+        /// <summary>The dead-letter queue message cannot be put back: it cannot be rebuilt as a queued message, or its queue rejects it.</summary>
         public static readonly ResultCode MessageNotRequeueable = new() { Code = -13, Status = "QUEUE_MESSAGE_NOT_REQUEUEABLE" };
 
         /// <summary>The queue's provider cannot perform this operation (e.g. requeue from a poison queue that does not support it).</summary>

@@ -25,10 +25,10 @@
     <PackageVersion Include="Serilog.Sinks.Console" Version="6.1.2" />
     <!-- Telemetry -->
     <PackageVersion Include="OpenTelemetry" Version="1.19.1" />
-    <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
-    <PackageVersion Include="OpenTelemetry.Exporter.Console" Version="1.21.0" />
-    <PackageVersion Include="OpenTelemetry.Exporter.InMemory" Version="1.21.0" />
-    <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.21.0" />
+    <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.22.0" />
+    <PackageVersion Include="OpenTelemetry.Exporter.Console" Version="1.22.0" />
+    <PackageVersion Include="OpenTelemetry.Exporter.InMemory" Version="1.22.0" />
+    <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.22.0" />
     <PackageVersion Include="Azure.Monitor.OpenTelemetry.Exporter" Version="1.10.0" />
     <!-- Feature Management -->
     <PackageVersion Include="Microsoft.FeatureManagement" Version="4.8.0" />
